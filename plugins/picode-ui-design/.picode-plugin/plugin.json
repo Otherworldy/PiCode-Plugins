@@ -1,0 +1,182 @@
+{
+  "name": "picode-ui-design",
+  "version": "0.1.0",
+  "displayName": "UI Design Mode",
+  "displayNameI18n": {
+    "en-US": "UI Design Mode",
+    "zh-CN": "UI 设计模式"
+  },
+  "description": "Iterate on self-contained HTML UI prototypes under designs/ with offline sandboxed preview and element-level annotations before writing product code.",
+  "descriptionI18n": {
+    "en-US": "Iterate on self-contained HTML UI prototypes under designs/ with offline sandboxed preview and element-level annotations before writing product code.",
+    "zh-CN": "在修改产品代码前，于 designs/ 下迭代自包含 HTML 原型，并通过离线沙箱预览与元素级批注完成审阅。"
+  },
+  "author": "picode-ui-design",
+  "license": "MIT",
+  "keywords": [
+    "picode-plugin",
+    "ui-design",
+    "prototype",
+    "html",
+    "review",
+    "mode",
+    "pi-extension"
+  ],
+  "piExtensions": [
+    "extensions/ui-design.ts"
+  ],
+  "toolLabels": {
+    "ui_design_submit": {
+      "title": "Submit UI Prototype",
+      "titleI18n": {
+        "en-US": "Submit UI Prototype",
+        "zh-CN": "提交 UI 原型"
+      }
+    }
+  },
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "ui-design-mode",
+        "kind": "mode",
+        "version": 1,
+        "modeId": "ui-design",
+        "title": "UI Design",
+        "titleI18n": {
+          "en-US": "UI Design",
+          "zh-CN": "UI 设计"
+        },
+        "description": "Prototype before coding.",
+        "descriptionI18n": {
+          "en-US": "Prototype before coding.",
+          "zh-CN": "编码前先做原型。"
+        },
+        "icon": "layout",
+        "exclusive": true,
+        "exclusiveGroup": "session-mode",
+        "slashCommand": "ui-design"
+      },
+      {
+        "id": "ui-design-html-only",
+        "kind": "toolPolicy",
+        "version": 1,
+        "whenMode": "ui-design",
+        "readOnly": true,
+        "denyShell": true,
+        "tools": [
+          "write",
+          "edit",
+          "ui_design_submit"
+        ],
+        "pathPatterns": [
+          "designs/**/*.html",
+          "designs/**/*.htm",
+          "designs/**/*.HTML",
+          "designs/**/*.HTM"
+        ]
+      },
+      {
+        "id": "ui-design-review",
+        "kind": "ui",
+        "version": 1,
+        "slot": "workspace.sidePane.tab",
+        "scope": "session",
+        "surfaceId": "ui-design-review",
+        "renderer": "page",
+        "title": "UI Design Review",
+        "titleI18n": {
+          "en-US": "UI Design Review",
+          "zh-CN": "UI 设计审阅"
+        },
+        "icon": "layout",
+        "capabilities": [
+          "platform.untrusted-html-preview"
+        ],
+        "page": {
+          "entry": "ui/index.html",
+          "previewBridge": "ui/bridge-script.asset.js"
+        },
+        "actions": [
+          {
+            "id": "approve",
+            "title": "Approve Design",
+            "titleI18n": {
+              "en-US": "Approve Design",
+              "zh-CN": "批准设计"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          },
+          {
+            "id": "requestChanges",
+            "title": "Request Changes",
+            "titleI18n": {
+              "en-US": "Request Changes",
+              "zh-CN": "发送修改意见"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          },
+          {
+            "id": "dismiss",
+            "title": "Dismiss",
+            "titleI18n": {
+              "en-US": "Dismiss",
+              "zh-CN": "关闭审阅"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          }
+        ]
+      },
+      {
+        "id": "ui-design-review-trigger",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.composer.toolbar",
+        "scope": "session",
+        "surfaceId": "ui-design-review",
+        "targetSurfaceId": "ui-design-review",
+        "renderer": "native",
+        "title": "UI Design",
+        "titleI18n": {
+          "en-US": "UI Design",
+          "zh-CN": "UI 设计"
+        },
+        "icon": "layout",
+        "badge": {
+          "$bind": "badge",
+          "fallback": ""
+        },
+        "capabilities": [],
+        "actions": [],
+        "view": {
+          "type": "row",
+          "when": {
+            "$bind": "hasPrototype",
+            "fallback": false
+          },
+          "children": [
+            {
+              "type": "button",
+              "title": {
+                "$i18n": {
+                  "en-US": "UI Design",
+                  "zh-CN": "UI 设计"
+                }
+              },
+              "icon": "layout",
+              "openSurface": {
+                "surfaceId": "ui-design-review"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

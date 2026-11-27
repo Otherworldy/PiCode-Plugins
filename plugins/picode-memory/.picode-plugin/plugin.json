@@ -1,0 +1,436 @@
+{
+  "name": "picode-memory",
+  "version": "0.1.0",
+  "displayName": "Project Memory",
+  "displayNameI18n": {
+    "en-US": "Project Memory",
+    "zh-CN": "项目记忆"
+  },
+  "description": "Persistent workspace memory with layered defaults, auto-extraction, and consolidation.",
+  "descriptionI18n": {
+    "en-US": "Persistent workspace memory with layered defaults, auto-extraction, and consolidation.",
+    "zh-CN": "跨会话项目记忆，支持分层配置、自动抽取与预览确认式整理。"
+  },
+  "author": "picode-memory",
+  "license": "MIT",
+  "keywords": [
+    "picode-plugin",
+    "memory",
+    "workspace",
+    "knowledge",
+    "pi-extension"
+  ],
+  "piExtensions": [
+    "extensions/memory.ts"
+  ],
+  "userConfig": {
+    "enabled": {
+      "type": "boolean",
+      "default": false,
+      "title": "Enable Project Memory",
+      "description": "Default switch for workspace memory (User layer is global default; override per workspace)."
+    },
+    "autoExtract": {
+      "type": "boolean",
+      "default": true,
+      "title": "Auto-extract after turns",
+      "description": "Automatically extract durable facts after qualifying conversation turns."
+    },
+    "extractModel": {
+      "type": "string",
+      "default": "",
+      "title": "Extraction Model (provider/model)",
+      "description": "Optional providerId/modelId override; empty follows the active session model."
+    },
+    "expiryDays": {
+      "type": "number",
+      "default": 90,
+      "title": "Idle Expiry Days",
+      "description": "Prune unconfirmed memories after N idle days (0 disables idle pruning)."
+    }
+  },
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "memory-pane",
+        "kind": "ui",
+        "version": 1,
+        "slot": "workspace.sidePane.tab",
+        "scope": "workspace",
+        "surfaceId": "memory-pane",
+        "renderer": "page",
+        "title": "Memory",
+        "titleI18n": {
+          "en-US": "Memory",
+          "zh-CN": "记忆"
+        },
+        "icon": "logs",
+        "page": {
+          "entry": "ui/index.html"
+        },
+        "runner": "runner/index.mjs",
+        "capabilities": [
+          {
+            "id": "workspace.files.read",
+            "pathPrefixes": [
+              ".pi/memory",
+              ".pi/picode.json",
+              ".pi/zcode.json"
+            ]
+          },
+          {
+            "id": "workspace.files.write",
+            "pathPrefixes": [
+              ".pi/memory"
+            ]
+          },
+          "plugin.config.read",
+          "plugin.config.write",
+          "plugin.settings.read",
+          "plugin.settings.write",
+          "app.models.read",
+          "app.models.complete"
+        ],
+        "actions": [
+          {
+            "id": "listMemories",
+            "title": "List memories",
+            "titleI18n": {
+              "en-US": "List memories",
+              "zh-CN": "读取记忆列表"
+            },
+            "access": "read",
+            "requires": [
+              "workspace.files.read"
+            ]
+          },
+          {
+            "id": "loadConfig",
+            "title": "Load configuration",
+            "titleI18n": {
+              "en-US": "Load configuration",
+              "zh-CN": "读取记忆配置"
+            },
+            "access": "read",
+            "requires": [
+              "plugin.config.read"
+            ]
+          },
+          {
+            "id": "importLegacyConfig",
+            "title": "Import legacy workspace config",
+            "titleI18n": {
+              "en-US": "Import legacy workspace config",
+              "zh-CN": "导入旧项目配置"
+            },
+            "access": "write",
+            "requires": [
+              "workspace.files.read",
+              "plugin.config.read",
+              "plugin.config.write",
+              "plugin.settings.read",
+              "plugin.settings.write"
+            ]
+          },
+          {
+            "id": "listModels",
+            "title": "List available models",
+            "titleI18n": {
+              "en-US": "List available models",
+              "zh-CN": "读取可用模型"
+            },
+            "access": "read",
+            "requires": [
+              "app.models.read"
+            ]
+          },
+          {
+            "id": "saveConfig",
+            "title": "Save workspace settings",
+            "titleI18n": {
+              "en-US": "Save workspace settings",
+              "zh-CN": "保存工作区配置"
+            },
+            "access": "write",
+            "requires": [
+              "plugin.config.write"
+            ],
+            "gesture": true
+          },
+          {
+            "id": "saveMemory",
+            "title": "Save memory item",
+            "titleI18n": {
+              "en-US": "Save memory item",
+              "zh-CN": "保存记忆条目"
+            },
+            "access": "write",
+            "requires": [
+              "workspace.files.read",
+              "workspace.files.write"
+            ],
+            "gesture": true
+          },
+          {
+            "id": "deleteMemory",
+            "title": "Delete memory item",
+            "titleI18n": {
+              "en-US": "Delete memory item",
+              "zh-CN": "删除记忆条目"
+            },
+            "access": "write",
+            "requires": [
+              "workspace.files.read",
+              "workspace.files.write"
+            ],
+            "gesture": true
+          },
+          {
+            "id": "consolidatePreview",
+            "title": "Preview consolidation",
+            "titleI18n": {
+              "en-US": "Preview consolidation",
+              "zh-CN": "生成整理预览"
+            },
+            "access": "write",
+            "execution": "job",
+            "requires": [
+              "workspace.files.read",
+              "app.models.complete"
+            ],
+            "gesture": true
+          },
+          {
+            "id": "consolidateApply",
+            "title": "Apply consolidation",
+            "titleI18n": {
+              "en-US": "Apply consolidation",
+              "zh-CN": "应用整理结果"
+            },
+            "access": "write",
+            "requires": [
+              "workspace.files.write"
+            ],
+            "gesture": true
+          }
+        ]
+      },
+      {
+        "id": "memory-workspace-menu",
+        "kind": "ui",
+        "version": 1,
+        "slot": "workspace.menu",
+        "scope": "workspace",
+        "targetSurfaceId": "memory-pane",
+        "renderer": "native",
+        "title": "Project Memory",
+        "titleI18n": {
+          "en-US": "Project Memory",
+          "zh-CN": "项目记忆"
+        },
+        "icon": "logs",
+        "view": {
+          "type": "text",
+          "text": {
+            "$i18n": {
+              "en-US": "Project Memory",
+              "zh-CN": "项目记忆"
+            }
+          }
+        }
+      },
+      {
+        "id": "memory-command-palette",
+        "kind": "ui",
+        "version": 1,
+        "slot": "app.commandPalette",
+        "scope": "workspace",
+        "targetSurfaceId": "memory-pane",
+        "renderer": "native",
+        "title": "Project Memory",
+        "titleI18n": {
+          "en-US": "Project Memory",
+          "zh-CN": "项目记忆"
+        },
+        "icon": "logs",
+        "view": {
+          "type": "text",
+          "text": {
+            "$i18n": {
+              "en-US": "Project Memory",
+              "zh-CN": "项目记忆"
+            }
+          }
+        }
+      },
+      {
+        "id": "memory-capsule-section",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.capsule.section",
+        "scope": "session",
+        "surfaceId": "memory-capsule",
+        "renderer": "native",
+        "title": "Project Memory",
+        "titleI18n": {
+          "en-US": "Project Memory",
+          "zh-CN": "项目记忆"
+        },
+        "icon": "logs",
+        "capabilities": [],
+        "actions": [
+          {
+            "id": "extractNow",
+            "title": "Extract Now",
+            "titleI18n": {
+              "en-US": "Extract Now",
+              "zh-CN": "立即抽取"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          }
+        ],
+        "view": {
+          "type": "collapsible",
+          "variant": "section",
+          "defaultOpen": true,
+          "when": {
+            "$bind": "hasCapsuleInfo",
+            "fallback": false
+          },
+          "header": {
+            "type": "row",
+            "justify": "between",
+            "align": "center",
+            "grow": true,
+            "children": [
+              {
+                "type": "text",
+                "text": {
+                  "$i18n": {
+                    "en-US": "Project Memory",
+                    "zh-CN": "项目记忆"
+                  }
+                },
+                "size": "base",
+                "tone": "subtle"
+              },
+              {
+                "type": "text",
+                "text": {
+                  "$bind": "badgeText",
+                  "fallback": ""
+                },
+                "size": "sm",
+                "tone": "subtlest"
+              }
+            ]
+          },
+          "body": {
+            "type": "column",
+            "gap": "xs",
+            "children": [
+              {
+                "type": "row",
+                "density": "item",
+                "align": "center",
+                "gap": "sm",
+                "openSurface": {
+                  "surfaceId": "memory-pane"
+                },
+                "children": [
+                  {
+                    "type": "icon",
+                    "name": "logs",
+                    "tone": "subtle"
+                  },
+                  {
+                    "type": "text",
+                    "text": {
+                      "$bind": "summaryText",
+                      "fallback": ""
+                    },
+                    "size": "base",
+                    "clamp": 2
+                  }
+                ]
+              },
+              {
+                "type": "row",
+                "density": "compact",
+                "justify": "between",
+                "align": "center",
+                "gap": "xs",
+                "children": [
+                  {
+                    "type": "button",
+                    "title": {
+                      "$i18n": {
+                        "en-US": "Open Memory",
+                        "zh-CN": "管理记忆"
+                      }
+                    },
+                    "openSurface": {
+                      "surfaceId": "memory-pane"
+                    },
+                    "tone": "ghost",
+                    "size": "xs"
+                  },
+                  {
+                    "type": "button",
+                    "title": {
+                      "$i18n": {
+                        "en-US": "Extract Now",
+                        "zh-CN": "立即抽取"
+                      }
+                    },
+                    "action": "extractNow",
+                    "tone": "ghost",
+                    "size": "xs",
+                    "disabled": {
+                      "$bind": "extracting",
+                      "fallback": false
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "memory-capsule-badge",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.capsule.badge",
+        "scope": "session",
+        "surfaceId": "memory-capsule",
+        "targetSurfaceId": "memory-pane",
+        "renderer": "native",
+        "title": "Project Memory",
+        "titleI18n": {
+          "en-US": "Project Memory",
+          "zh-CN": "项目记忆"
+        },
+        "icon": "logs",
+        "badge": {
+          "$bind": "badge",
+          "fallback": ""
+        },
+        "view": {
+          "type": "badge",
+          "label": {
+            "$bind": "badge",
+            "fallback": ""
+          },
+          "tone": {
+            "$bind": "badgeTone",
+            "fallback": "neutral"
+          }
+        }
+      }
+    ]
+  }
+}

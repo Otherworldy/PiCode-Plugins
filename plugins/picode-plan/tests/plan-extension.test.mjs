@@ -1,0 +1,447 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const PLUGIN_GUI_SYMBOL = Symbol.for("picode.plugin.gui");
+
+// Provide `@picode/plugin-sdk` in standalone plugin tests, mirroring PiCode's runtime virtual module.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "@picode/plugin-sdk") {
+      return {
+        shortCircuit: true,
+        url: "data:text/javascript," +
+          encodeURIComponent(`
+            const SYM = Symbol.for("picode.plugin.gui");
+            export function getPluginGui(pi) {
+              if (!pi || (typeof pi !== "object" && typeof pi !== "function")) return undefined;
+              return pi[SYM] ?? pi.gui;
+            }
+          `),
+      };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { createPlanExtension } = await import(pathToFileURL(join(ROOT, "extensions/plan.ts")).href);
+
+function createMockHarness({ initialActiveMode = null, branchEntries = [] } = {}) {
+  const tools = new Map();
+  const events = new Map();
+  const callHandlers = new Map();
+  const modeListeners = new Set();
+  const published = [];
+  const latestState = new Map();
+  const appendedEntries = [];
+  const sentMessages = [];
+  const reviewHolds = [];
+  const settledHolds = [];
+  const openedSurfaces = [];
+  const modeRequests = [];
+
+  let activeMode = initialActiveMode;
+
+  const gui = {
+    pluginId: "picode-plan@local",
+    workspaceKey: "ws-test",
+    sessionId: "sess-test",
+    publishState(surfaceId, state) {
+      published.push({ surfaceId, state });
+      latestState.set(surfaceId, state);
+    },
+    pushStream() {},
+    clearStream() {},
+    onCall(method, handler) {
+      callHandlers.set(method, handler);
+      return () => callHandlers.delete(method);
+    },
+    openSurface(surfaceId, params) {
+      openedSurfaces.push({ surfaceId, params });
+    },
+    closeSurface() {},
+    getActiveMode() {
+      return activeMode;
+    },
+    onModeChange(listener) {
+      modeListeners.add(listener);
+      return () => modeListeners.delete(listener);
+    },
+    async requestModeChange(modeId) {
+      modeRequests.push(modeId);
+      if (modeId === null) {
+        if (!activeMode || activeMode.pluginId !== gui.pluginId) return false;
+        activeMode = null;
+        for (const l of modeListeners) l(false, null);
+        return true;
+      }
+      activeMode = { pluginId: gui.pluginId, modeId };
+      for (const l of modeListeners) l(true, modeId);
+      return true;
+    },
+    beginReviewHold(holdId, options) {
+      reviewHolds.push({ holdId, options });
+    },
+    settleReviewHold(holdId) {
+      settledHolds.push(holdId);
+    },
+  };
+
+  const pi = {
+    [PLUGIN_GUI_SYMBOL]: gui,
+    registerTool(def) {
+      tools.set(def.name, def);
+    },
+    on(name, handler) {
+      const list = events.get(name) ?? [];
+      list.push(handler);
+      events.set(name, list);
+    },
+    appendEntry(customType, data) {
+      const entry = { type: "custom", customType, data };
+      appendedEntries.push(entry);
+      branchEntries.push(entry);
+    },
+    sendUserMessage(message) {
+      sentMessages.push(message);
+    },
+  };
+
+  const ctx = {
+    sessionManager: {
+      getBranch: () => branchEntries,
+    },
+  };
+
+  const extension = createPlanExtension();
+  extension(pi);
+
+  return {
+    gui,
+    pi,
+    ctx,
+    tools,
+    callHandlers,
+    published,
+    latestState,
+    appendedEntries,
+    sentMessages,
+    reviewHolds,
+    settledHolds,
+    openedSurfaces,
+    modeRequests,
+    setHostMode(next) {
+      activeMode = next;
+      const isOwn = Boolean(next && next.pluginId === gui.pluginId);
+      for (const l of modeListeners) l(isOwn, isOwn ? next.modeId : null);
+    },
+    async emit(name, event = {}) {
+      for (const h of events.get(name) ?? []) {
+        await h(event, ctx);
+      }
+    },
+  };
+}
+
+describe("picode-plan extension lifecycle", () => {
+  it("injects and removes system prompt section on mode toggle", async () => {
+    const h = createMockHarness();
+    const sections = {};
+
+    await h.emit("before_agent_start", { systemPromptOptions: { sections } });
+    assert.equal(sections.picode_plan, undefined);
+
+    h.setHostMode({ pluginId: "picode-plan@local", modeId: "plan" });
+    await h.emit("before_agent_start", { systemPromptOptions: { sections } });
+    assert.ok(typeof sections.picode_plan === "string" && sections.picode_plan.includes("plan_submit"));
+    assert.equal(h.latestState.get("plan-review")?.modeActive, true);
+
+    h.setHostMode(null);
+    await h.emit("before_agent_start", { systemPromptOptions: { sections } });
+    assert.equal(sections.picode_plan, undefined);
+    assert.equal(h.latestState.get("plan-review")?.modeActive, false);
+  });
+
+  it("handles plan_submit -> requestChanges (stays in mode) -> revise -> approve (exits mode & starts implementation)", async () => {
+    const h = createMockHarness({
+      initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" },
+    });
+
+    const submitTool = h.tools.get("plan_submit");
+    assert.ok(submitTool);
+
+    const res1 = await submitTool.execute("tc-1", {
+      title: "Add Auth Middleware",
+      markdown: "# Add Auth Middleware\n\nStep 1: Parse JWT.",
+      steps: [
+        { id: "s1", title: "**Parse JWT**", status: "pending" },
+        { id: "s2", title: "Write tests", status: "pending" },
+      ],
+    });
+
+    assert.equal(res1.details.pending, true);
+    assert.equal(res1.details.revision, 1);
+    assert.equal(h.appendedEntries.length, 1);
+    assert.equal(h.appendedEntries[0].customType, "picode-plan");
+    assert.deepEqual(h.reviewHolds, [{ holdId: "plan-review", options: { modeId: "plan" } }]);
+    assert.deepEqual(h.openedSurfaces, [{ surfaceId: "plan-review", params: undefined }]);
+
+    const review1 = h.latestState.get("plan-review");
+    assert.equal(review1.status, "pending");
+    assert.equal(review1.revision, 1);
+    assert.equal(review1.badge, "1");
+    assert.equal(review1.previousMarkdown, "");
+
+    const progress1 = h.latestState.get("plan-progress");
+    assert.equal(progress1.hasSteps, true);
+    assert.equal(progress1.completedCount, 0);
+    assert.equal(progress1.inProgressCount, 0);
+    assert.equal(progress1.pendingCount, 2);
+    assert.equal(progress1.totalCount, 2);
+    assert.equal(progress1.progressText, "0/2");
+    assert.equal(progress1.summaryCount, "0/2");
+    assert.equal(progress1.steps[0].title, "Parse JWT");
+    assert.equal(progress1.steps[0].isCompleted, false);
+
+    // While awaiting approval with no progress started, the composer todo drawer stays quiet.
+    const drawer1 = h.latestState.get("plan-todo-drawer");
+    assert.equal(drawer1.hasActiveTodo, false);
+    assert.equal(drawer1.activeStepTitle, "Parse JWT");
+    assert.equal(drawer1.activeStepStatus, "pending");
+    assert.equal(drawer1.progressText, "0/2");
+
+    // User requests changes -> settles hold, stays IN plan mode, sends feedback message
+    const reqChanges = h.callHandlers.get("requestChanges");
+    const changeResult = await reqChanges({
+      feedbackMarkdown: "# Plan Feedback\n\nPlease handle token refresh.",
+      annotationCount: 1,
+    });
+    assert.equal(changeResult.ok, true);
+    assert.equal(changeResult.status, "changes_requested");
+    assert.deepEqual(h.settledHolds, ["plan-review"]);
+    assert.deepEqual(h.modeRequests, []); // Must NOT exit Plan mode!
+    assert.equal(h.gui.getActiveMode()?.modeId, "plan");
+    assert.equal(h.sentMessages.length, 1);
+    assert.match(h.sentMessages[0], /Please handle token refresh\./);
+    assert.equal(h.latestState.get("plan-review")?.badge, "");
+
+    // Agent revises and submits revision 2
+    await submitTool.execute("tc-2", {
+      title: "Add Auth Middleware",
+      markdown: "# Add Auth Middleware\n\nStep 1: Parse JWT.\nStep 2: Refresh rotation.",
+      steps: [
+        { id: "s1", title: "Parse JWT", status: "pending" },
+        { id: "s2", title: "Refresh rotation", status: "pending" },
+        { id: "s3", title: "Write tests", status: "pending" },
+      ],
+    });
+    const review2 = h.latestState.get("plan-review");
+    assert.equal(review2.revision, 2);
+    assert.equal(review2.previousMarkdown, "# Add Auth Middleware\n\nStep 1: Parse JWT.");
+    assert.equal(review2.badge, "1");
+
+    // User approves with notes -> settles hold, exits plan mode via requestModeChange(null), sends approval message
+    const approve = h.callHandlers.get("approve");
+    const approveResult = await approve({ notes: "Start with step 1 first." });
+    assert.equal(approveResult.ok, true);
+    assert.equal(approveResult.status, "approved");
+    assert.equal(approveResult.exitedPlanMode, true);
+    assert.deepEqual(h.settledHolds, ["plan-review", "plan-review"]);
+    assert.deepEqual(h.modeRequests, [null]);
+    assert.equal(h.gui.getActiveMode(), null);
+    assert.equal(h.latestState.get("plan-review")?.badge, "");
+    assert.equal(h.sentMessages.length, 2);
+    assert.match(h.sentMessages[1], /Plan approved/);
+    assert.match(h.sentMessages[1], /Start with step 1 first\./);
+  });
+
+  it("dismiss settles review hold without approving, exiting mode, or sending a user message", async () => {
+    const h = createMockHarness({
+      initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" },
+    });
+
+    await h.tools.get("plan_submit").execute("tc-1", {
+      title: "DB Migration",
+      markdown: "# DB Migration",
+    });
+
+    const dismiss = h.callHandlers.get("dismiss");
+    const res = await dismiss({});
+    assert.equal(res.ok, true);
+    assert.equal(res.status, "dismissed");
+    assert.deepEqual(h.settledHolds, ["plan-review"]);
+    assert.deepEqual(h.modeRequests, []);
+    assert.equal(h.gui.getActiveMode()?.modeId, "plan");
+    assert.equal(h.sentMessages.length, 0);
+    assert.equal(h.latestState.get("plan-review")?.status, "dismissed");
+    assert.equal(h.latestState.get("plan-review")?.badge, "");
+  });
+
+  it("updates capsule progress & composer todo drawer via plan_progress, hides drawer when all complete, and restores persisted state", async () => {
+    const h = createMockHarness();
+    const progressTool = h.tools.get("plan_progress");
+    assert.ok(progressTool);
+
+    // Initially empty -> both hidden
+    assert.equal(h.latestState.get("plan-progress")?.hasSteps, false);
+    assert.equal(h.latestState.get("plan-todo-drawer")?.hasActiveTodo, false);
+
+    const res = await progressTool.execute("tc-p1", {
+      steps: [
+        { id: "s1", title: "**Inspect codebase**", status: "completed" },
+        { id: "s2", title: "**Implement handler** in `__init__.py`", status: "in_progress" },
+        { id: "s3", title: "Run tests", status: "pending" },
+      ],
+    });
+    assert.match(res.content[0].text, /1\/3 completed/);
+
+    const capsule = h.latestState.get("plan-progress");
+    assert.equal(capsule.hasSteps, true);
+    assert.equal(capsule.completedCount, 1);
+    assert.equal(capsule.inProgressCount, 1);
+    assert.equal(capsule.pendingCount, 1);
+    assert.equal(capsule.totalCount, 3);
+    assert.equal(capsule.progressText, "1/3");
+    assert.equal(capsule.steps[0].title, "Inspect codebase");
+    assert.equal(capsule.steps[0].status, "completed");
+    assert.equal(capsule.steps[0].isCompleted, true);
+    assert.equal(capsule.steps[1].title, "Implement handler in `__init__.py`");
+    assert.equal(capsule.steps[1].status, "in_progress");
+    assert.equal(capsule.steps[1].isCompleted, false);
+    assert.equal(capsule.steps[2].status, "pending");
+    assert.equal(capsule.steps[2].isCompleted, false);
+
+    const drawer = h.latestState.get("plan-todo-drawer");
+    assert.equal(drawer.hasActiveTodo, true);
+    assert.equal(drawer.activeStepTitle, "Implement handler in `__init__.py`");
+    assert.equal(drawer.activeStepStatus, "in_progress");
+    assert.equal(drawer.progressText, "1/3");
+    assert.equal(drawer.steps.length, 3);
+
+    // Simulate a fresh session start restoring from persisted branch entries
+    const savedBranch = [...h.appendedEntries];
+    const h2 = createMockHarness({ branchEntries: savedBranch });
+    await h2.emit("session_start", {});
+
+    const restoredCapsule = h2.latestState.get("plan-progress");
+    assert.equal(restoredCapsule.completedCount, 1);
+    assert.equal(restoredCapsule.totalCount, 3);
+    assert.equal(restoredCapsule.steps[1].title, "Implement handler in `__init__.py`");
+
+    const restoredDrawer = h2.latestState.get("plan-todo-drawer");
+    assert.equal(restoredDrawer.hasActiveTodo, true);
+    assert.equal(restoredDrawer.activeStepStatus, "in_progress");
+
+    // Complete all steps -> capsule still shows 3/3, composer todo drawer hides automatically
+    await progressTool.execute("tc-p2", {
+      steps: [
+        { id: "s1", title: "Inspect codebase", status: "completed" },
+        { id: "s2", title: "Implement handler", status: "completed" },
+        { id: "s3", title: "Run tests", status: "completed" },
+      ],
+    });
+    assert.equal(h.latestState.get("plan-progress")?.hasSteps, true);
+    assert.equal(h.latestState.get("plan-progress")?.progressText, "3/3");
+    assert.equal(h.latestState.get("plan-todo-drawer")?.hasActiveTodo, false);
+    assert.equal(h.latestState.get("plan-todo-drawer")?.progressText, "3/3");
+  });
+
+  it("handles concurrent double approve idempotently and blocks stale revisions or post-approval mutations", async () => {
+    const h = createMockHarness({
+      initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" },
+    });
+
+    // Make requestModeChange genuinely asynchronous to simulate desktop + mobile concurrent race
+    const origRequestModeChange = h.gui.requestModeChange;
+    h.gui.requestModeChange = async (modeId) => {
+      await new Promise((r) => setTimeout(r, 15));
+      return origRequestModeChange(modeId);
+    };
+
+    const approve = h.callHandlers.get("approve");
+    const requestChanges = h.callHandlers.get("requestChanges");
+    const dismiss = h.callHandlers.get("dismiss");
+
+    // Before any plan is submitted (revision === 0, status === "idle")
+    const idleApprove = await approve({});
+    assert.equal(idleApprove.ok, false);
+    assert.equal(idleApprove.alreadySettled, true);
+    assert.equal(h.sentMessages.length, 0);
+
+    await h.tools.get("plan_submit").execute("tc-race-1", {
+      title: "Race Safety Plan",
+      markdown: "# Race Safety Plan",
+    });
+
+    // Stale revision is rejected without settling or messaging
+    const staleApprove = await approve({ revision: 99 });
+    assert.equal(staleApprove.ok, false);
+    assert.equal(staleApprove.alreadySettled, true);
+    assert.equal(h.latestState.get("plan-review")?.status, "pending");
+    assert.equal(h.sentMessages.length, 0);
+
+    // Simulate desktop + mobile concurrent clicks on revision 1
+    const [first, second] = await Promise.all([
+      approve({ revision: 1, notes: "Desktop click" }),
+      approve({ revision: 1, notes: "Mobile click" }),
+    ]);
+
+    assert.equal(first.ok, true);
+    assert.equal(first.status, "approved");
+    assert.equal(first.revision, 1);
+    assert.equal(first.exitedPlanMode, true);
+
+    assert.equal(second.ok, false);
+    assert.equal(second.alreadySettled, true);
+    assert.equal(second.status, "approved");
+    assert.equal(second.revision, 1);
+
+    assert.equal(h.sentMessages.length, 1);
+    assert.match(h.sentMessages[0], /Desktop click/);
+
+    // Subsequent requestChanges after approval is rejected without duplicate message
+    const lateChanges = await requestChanges({
+      revision: 1,
+      feedbackMarkdown: "Too late",
+      annotationCount: 1,
+    });
+    assert.equal(lateChanges.ok, false);
+    assert.equal(lateChanges.alreadySettled, true);
+    assert.equal(lateChanges.status, "approved");
+    assert.equal(h.sentMessages.length, 1);
+
+    // Subsequent dismiss after approval does not overwrite approved status
+    const lateDismiss = await dismiss({ revision: 1 });
+    assert.equal(lateDismiss.ok, true);
+    assert.equal(lateDismiss.alreadySettled, true);
+    assert.equal(lateDismiss.status, "approved");
+    assert.equal(h.latestState.get("plan-review")?.status, "approved");
+
+    // New revision can be dismissed and then still receive requestChanges (but not approve)
+    await h.tools.get("plan_submit").execute("tc-race-2", {
+      title: "Race Safety Plan v2",
+      markdown: "# Race Safety Plan v2",
+    });
+    const dismissV2 = await dismiss({ revision: 2 });
+    assert.equal(dismissV2.ok, true);
+    assert.equal(dismissV2.status, "dismissed");
+
+    const approveAfterDismiss = await approve({ revision: 2 });
+    assert.equal(approveAfterDismiss.ok, false);
+    assert.equal(approveAfterDismiss.alreadySettled, true);
+    assert.equal(approveAfterDismiss.status, "dismissed");
+
+    const changesAfterDismiss = await requestChanges({
+      revision: 2,
+      feedbackMarkdown: "Revise step 2",
+      annotationCount: 1,
+    });
+    assert.equal(changesAfterDismiss.ok, true);
+    assert.equal(changesAfterDismiss.status, "changes_requested");
+    assert.equal(h.sentMessages.length, 2);
+    assert.match(h.sentMessages[1], /Revise step 2/);
+  });
+});

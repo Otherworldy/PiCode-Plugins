@@ -1,0 +1,27 @@
+{
+  "name": "picode-memory",
+  "version": "0.1.0",
+  "description": "Persistent workspace memory across sessions with layered configuration, auto-extraction, and preview-confirmed consolidation via Pi Extension + PiCode native GUI.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24.14.0 <25"
+  },
+  "scripts": {
+    "build": "vite build",
+    "build:ui": "vite build",
+    "test": "node --test \"tests/**/*.test.mjs\"",
+    "pack": "python scripts/pack.py"
+  },
+  "devDependencies": {
+    "@sinclair/typebox": "^0.34.41",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^4.7.0",
+    "lucide-react": "^1.59.0",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3",
+    "tailwindcss": "^4.3.5",
+    "vite": "^6.3.5"
+  }
+}

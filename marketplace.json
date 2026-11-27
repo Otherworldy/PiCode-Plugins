@@ -1,0 +1,181 @@
+{
+  "name": "picode-plugins-official",
+  "description": "Official PiCode native plugins marketplace: Plan Mode, UI Design, Workspace Memory, Background Processes, and Ask Me.",
+  "featured": [
+    "picode-plan",
+    "picode-ui-design",
+    "picode-memory",
+    "picode-process",
+    "picode-ask-me"
+  ],
+  "plugins": [
+    {
+      "name": "picode-plan",
+      "version": "0.1.0",
+      "displayName": "Plan Mode",
+      "displayName_i18n": {
+        "en-US": "Plan Mode",
+        "zh-CN": "计划模式"
+      },
+      "description": "Read-only planning mode with interactive Markdown plan review and session task progress.",
+      "description_i18n": {
+        "en-US": "Read-only planning mode with interactive Markdown plan review and session task progress.",
+        "zh-CN": "只读调研与规划模式，提供交互式 Markdown 计划审阅与会话步骤进度跟踪。"
+      },
+      "category": "productivity",
+      "tags": [
+        "picode-plugin",
+        "plan",
+        "review",
+        "mode",
+        "pi-extension"
+      ],
+      "author": {
+        "name": "PiCode",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins"
+      },
+      "homepage": "https://github.com/Otherworldy/PiCode-Plugins/tree/main/plugins/picode-plan",
+      "source": {
+        "source": "url",
+        "type": "zip",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-plan-v0.1.0/picode-plan-0.1.0.zip",
+        "sha256": "a2833487899cc875c860ff4ee98a8e42ad267be5fe35d8fe5574c50d855e5cc2"
+      }
+    },
+    {
+      "name": "picode-ui-design",
+      "version": "0.1.0",
+      "displayName": "UI Design",
+      "displayName_i18n": {
+        "en-US": "UI Design",
+        "zh-CN": "UI 设计"
+      },
+      "description": "Build and annotate self-contained HTML UI prototypes under designs/ in an isolated offline preview before coding.",
+      "description_i18n": {
+        "en-US": "Build and annotate self-contained HTML UI prototypes under designs/ in an isolated offline preview before coding.",
+        "zh-CN": "编码前在 designs/ 下构建自包含 HTML 原型，支持隔离离线预览与元素级批注。"
+      },
+      "category": "developer-tools",
+      "tags": [
+        "picode-plugin",
+        "ui-design",
+        "prototype",
+        "html",
+        "review",
+        "mode",
+        "pi-extension"
+      ],
+      "author": {
+        "name": "PiCode",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins"
+      },
+      "homepage": "https://github.com/Otherworldy/PiCode-Plugins/tree/main/plugins/picode-ui-design",
+      "source": {
+        "source": "url",
+        "type": "zip",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ui-design-v0.1.0/picode-ui-design-0.1.0.zip",
+        "sha256": "058cd890b8763a34f0fc339b4b6ab5b38780010a715369a1978a0939dfa5c9c6"
+      }
+    },
+    {
+      "name": "picode-memory",
+      "version": "0.1.0",
+      "displayName": "Workspace Memory",
+      "displayName_i18n": {
+        "en-US": "Workspace Memory",
+        "zh-CN": "项目记忆"
+      },
+      "description": "Persistent project-scoped memory with layered settings, automatic extraction, and diff-reviewed consolidation.",
+      "description_i18n": {
+        "en-US": "Persistent project-scoped memory with layered settings, automatic extraction, and diff-reviewed consolidation.",
+        "zh-CN": "项目级持久化记忆，支持全局默认与工作区覆盖配置、自动抽取与差异预览合并。"
+      },
+      "category": "productivity",
+      "tags": [
+        "picode-plugin",
+        "memory",
+        "workspace",
+        "knowledge",
+        "pi-extension"
+      ],
+      "author": {
+        "name": "PiCode",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins"
+      },
+      "homepage": "https://github.com/Otherworldy/PiCode-Plugins/tree/main/plugins/picode-memory",
+      "source": {
+        "source": "url",
+        "type": "zip",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-memory-v0.1.0/picode-memory-0.1.0.zip",
+        "sha256": "91feac1353ebf07b4779c62791debad05fe4c12a31f8ddd0bf4c5279b01f6e91"
+      }
+    },
+    {
+      "name": "picode-process",
+      "version": "0.1.0",
+      "displayName": "Background Processes",
+      "displayName_i18n": {
+        "en-US": "Background Processes",
+        "zh-CN": "后台进程"
+      },
+      "description": "Run and monitor background shell processes with live log streaming and lifecycle controls.",
+      "description_i18n": {
+        "en-US": "Run and monitor background shell processes with live log streaming and lifecycle controls.",
+        "zh-CN": "管理后台 Shell 进程，支持实时日志流、输出检索与进程启停控制。"
+      },
+      "category": "developer-tools",
+      "tags": [
+        "picode-plugin",
+        "process",
+        "background",
+        "logs",
+        "pi-extension"
+      ],
+      "author": {
+        "name": "PiCode",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins"
+      },
+      "homepage": "https://github.com/Otherworldy/PiCode-Plugins/tree/main/plugins/picode-process",
+      "source": {
+        "source": "url",
+        "type": "zip",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-process-v0.1.0/picode-process-0.1.0.zip",
+        "sha256": "d7591f1114b7ed93f36b67fbe395a92f850a5f3e1c62657aadb6e65376dbd510"
+      }
+    },
+    {
+      "name": "picode-ask-me",
+      "version": "0.3.0",
+      "displayName": "Ask Me",
+      "displayName_i18n": {
+        "en-US": "Ask Me",
+        "zh-CN": "结构化提问"
+      },
+      "description": "Ask structured clarifying questions with interactive options through the PiCode native Host API.",
+      "description_i18n": {
+        "en-US": "Ask structured clarifying questions with interactive options through the PiCode native Host API.",
+        "zh-CN": "通过 PiCode 原生插件 Host API 发起带选项的结构化澄清提问。"
+      },
+      "category": "utilities",
+      "tags": [
+        "picode-plugin",
+        "ask",
+        "ask-v2",
+        "question",
+        "clarify",
+        "native-host-api"
+      ],
+      "author": {
+        "name": "PiCode",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins"
+      },
+      "homepage": "https://github.com/Otherworldy/PiCode-Plugins/tree/main/plugins/picode-ask-me",
+      "source": {
+        "source": "url",
+        "type": "zip",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ask-me-v0.3.0/picode-ask-me-0.3.0.zip",
+        "sha256": "eae9aee21dd2ac678262302f38425f955f2e0feb3fe14ea491686b93d1623bcf"
+      }
+    }
+  ]
+}

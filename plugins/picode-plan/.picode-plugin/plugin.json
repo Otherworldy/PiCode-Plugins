@@ -1,0 +1,355 @@
+{
+  "name": "picode-plan",
+  "version": "0.1.0",
+  "displayName": "Plan Mode",
+  "displayNameI18n": {
+    "en-US": "Plan Mode",
+    "zh-CN": "计划模式"
+  },
+  "description": "Inspect the codebase and review a Markdown implementation plan before editing code.",
+  "descriptionI18n": {
+    "en-US": "Inspect the codebase and review a Markdown implementation plan before editing code.",
+    "zh-CN": "只读调研代码并审阅 Markdown 实施计划，批准后再修改代码。"
+  },
+  "author": "picode-plan",
+  "license": "MIT",
+  "keywords": [
+    "picode-plugin",
+    "plan",
+    "review",
+    "mode",
+    "pi-extension"
+  ],
+  "piExtensions": [
+    "extensions/plan.ts"
+  ],
+  "toolLabels": {
+    "plan_submit": {
+      "title": "Submit Plan",
+      "titleI18n": {
+        "en-US": "Submit Plan",
+        "zh-CN": "提交计划"
+      }
+    },
+    "plan_progress": {
+      "title": "Update Plan Progress",
+      "titleI18n": {
+        "en-US": "Update Plan Progress",
+        "zh-CN": "更新计划进度"
+      }
+    }
+  },
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "plan-mode",
+        "kind": "mode",
+        "version": 1,
+        "modeId": "plan",
+        "title": "Plan",
+        "titleI18n": {
+          "en-US": "Plan",
+          "zh-CN": "计划"
+        },
+        "description": "Plan before editing.",
+        "descriptionI18n": {
+          "en-US": "Plan before editing.",
+          "zh-CN": "编辑前先出计划。"
+        },
+        "icon": "lightbulb",
+        "exclusive": true,
+        "exclusiveGroup": "session-mode",
+        "slashCommand": "plan"
+      },
+      {
+        "id": "plan-readonly",
+        "kind": "toolPolicy",
+        "version": 1,
+        "whenMode": "plan",
+        "readOnly": true,
+        "denyShell": true,
+        "tools": [
+          "plan_submit",
+          "plan_progress"
+        ]
+      },
+      {
+        "id": "plan-review",
+        "kind": "ui",
+        "version": 1,
+        "slot": "workspace.sidePane.tab",
+        "scope": "session",
+        "surfaceId": "plan-review",
+        "renderer": "page",
+        "title": "Plan Review",
+        "titleI18n": {
+          "en-US": "Plan Review",
+          "zh-CN": "计划审阅"
+        },
+        "icon": "lightbulb",
+        "page": {
+          "entry": "ui/index.html"
+        },
+        "capabilities": [],
+        "actions": [
+          {
+            "id": "approve",
+            "title": "Approve & Implement",
+            "titleI18n": {
+              "en-US": "Approve & Implement",
+              "zh-CN": "批准并实施"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          },
+          {
+            "id": "requestChanges",
+            "title": "Request Changes",
+            "titleI18n": {
+              "en-US": "Request Changes",
+              "zh-CN": "发送修改意见"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          },
+          {
+            "id": "dismiss",
+            "title": "Dismiss",
+            "titleI18n": {
+              "en-US": "Dismiss",
+              "zh-CN": "关闭审阅"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          }
+        ]
+      },
+      {
+        "id": "plan-review-trigger",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.composer.toolbar",
+        "scope": "session",
+        "surfaceId": "plan-review",
+        "targetSurfaceId": "plan-review",
+        "renderer": "native",
+        "title": "Plan",
+        "titleI18n": {
+          "en-US": "Plan",
+          "zh-CN": "计划"
+        },
+        "icon": "lightbulb",
+        "badge": {
+          "$bind": "badge",
+          "fallback": ""
+        },
+        "view": {
+          "type": "badge",
+          "label": {
+            "$bind": "badge",
+            "fallback": ""
+          },
+          "tone": "info"
+        }
+      },
+      {
+        "id": "plan-progress",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.capsule.section",
+        "scope": "session",
+        "surfaceId": "plan-progress",
+        "renderer": "native",
+        "title": "Plan Progress",
+        "titleI18n": {
+          "en-US": "Plan Progress",
+          "zh-CN": "计划进度"
+        },
+        "icon": "list-checks",
+        "capabilities": [],
+        "view": {
+          "type": "collapsible",
+          "variant": "section",
+          "defaultOpen": true,
+          "when": {
+            "$bind": "hasSteps",
+            "fallback": false
+          },
+          "header": {
+            "type": "row",
+            "justify": "between",
+            "align": "center",
+            "grow": true,
+            "children": [
+              {
+                "type": "text",
+                "text": {
+                  "$i18n": {
+                    "en-US": "Plan Progress",
+                    "zh-CN": "计划进度"
+                  }
+                },
+                "size": "base",
+                "tone": "subtle"
+              },
+              {
+                "type": "text",
+                "text": {
+                  "$bind": "progressText",
+                  "fallback": ""
+                },
+                "size": "sm",
+                "tone": "subtlest"
+              }
+            ]
+          },
+          "body": {
+            "type": "list",
+            "gap": "none",
+            "each": {
+              "$bind": "steps",
+              "fallback": []
+            },
+            "template": {
+              "type": "row",
+              "gap": "sm",
+              "align": "start",
+              "density": "item",
+              "openSurface": {
+                "surfaceId": "plan-review"
+              },
+              "children": [
+                {
+                  "type": "stepGlyph",
+                  "status": {
+                    "$bind": "$item.status",
+                    "fallback": "pending"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": {
+                    "$bind": "$item.title",
+                    "fallback": ""
+                  },
+                  "size": "base",
+                  "clamp": 2,
+                  "strikethrough": {
+                    "$bind": "$item.isCompleted",
+                    "fallback": false
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "plan-todo-drawer",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.composer.above",
+        "scope": "session",
+        "surfaceId": "plan-todo-drawer",
+        "renderer": "native",
+        "title": "Plan Checklist",
+        "titleI18n": {
+          "en-US": "Plan Checklist",
+          "zh-CN": "计划清单"
+        },
+        "icon": "list-checks",
+        "capabilities": [],
+        "view": {
+          "type": "collapsible",
+          "variant": "composerDrawer",
+          "defaultOpen": false,
+          "when": {
+            "$bind": "hasActiveTodo",
+            "fallback": false
+          },
+          "header": {
+            "type": "row",
+            "gap": "sm",
+            "align": "center",
+            "grow": true,
+            "children": [
+              {
+                "type": "stepGlyph",
+                "status": {
+                  "$bind": "activeStepStatus",
+                  "fallback": "pending"
+                }
+              },
+              {
+                "type": "row",
+                "gap": "none",
+                "align": "center",
+                "grow": true,
+                "children": [
+                  {
+                    "type": "text",
+                    "text": {
+                      "$bind": "activeStepTitle",
+                      "fallback": ""
+                    },
+                    "size": "base",
+                    "clamp": 1
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": {
+                  "$bind": "progressText",
+                  "fallback": ""
+                },
+                "size": "sm",
+                "tone": "subtlest"
+              }
+            ]
+          },
+          "body": {
+            "type": "list",
+            "gap": "none",
+            "each": {
+              "$bind": "steps",
+              "fallback": []
+            },
+            "template": {
+              "type": "row",
+              "gap": "sm",
+              "align": "start",
+              "density": "item",
+              "children": [
+                {
+                  "type": "stepGlyph",
+                  "status": {
+                    "$bind": "$item.status",
+                    "fallback": "pending"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": {
+                    "$bind": "$item.title",
+                    "fallback": ""
+                  },
+                  "size": "base",
+                  "clamp": 2,
+                  "strikethrough": {
+                    "$bind": "$item.isCompleted",
+                    "fallback": false
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  }
+}

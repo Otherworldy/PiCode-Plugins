@@ -1,0 +1,17 @@
+{
+  "name": "picode-plugins",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Official PiCode native plugins monorepo and marketplace index.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "pack:all": "node scripts/build-all.mjs",
+    "pack:skip-ui": "node scripts/build-all.mjs --skip-ui-build",
+    "test:all": "node scripts/test-all.mjs",
+    "verify": "node scripts/verify-marketplace.mjs"
+  }
+}

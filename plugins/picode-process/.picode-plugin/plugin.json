@@ -1,0 +1,469 @@
+{
+  "name": "picode-process",
+  "version": "0.1.0",
+  "displayName": "Background Processes",
+  "displayNameI18n": {
+    "en-US": "Background Processes",
+    "zh-CN": "后台进程"
+  },
+  "description": "Manage background shell processes with live log streaming.",
+  "descriptionI18n": {
+    "en-US": "Manage background shell processes with live log streaming.",
+    "zh-CN": "管理后台命令进程并实时查看流式输出日志。"
+  },
+  "author": "picode-process",
+  "license": "MIT",
+  "keywords": [
+    "picode-plugin",
+    "process",
+    "background",
+    "logs",
+    "pi-extension"
+  ],
+  "piExtensions": [
+    "extensions/processes.ts"
+  ],
+  "toolLabels": {
+    "process_start": {
+      "title": "Start process",
+      "titleI18n": {
+        "en-US": "Start process",
+        "zh-CN": "启动进程"
+      }
+    },
+    "process_list": {
+      "title": "List processes",
+      "titleI18n": {
+        "en-US": "List processes",
+        "zh-CN": "查看进程列表"
+      }
+    },
+    "process_output": {
+      "title": "Process output",
+      "titleI18n": {
+        "en-US": "Process output",
+        "zh-CN": "查看进程输出"
+      }
+    },
+    "process_stop": {
+      "title": "Stop process",
+      "titleI18n": {
+        "en-US": "Stop process",
+        "zh-CN": "停止进程"
+      }
+    }
+  },
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "row-badge",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.row.badge",
+        "scope": "session",
+        "surfaceId": "capsule",
+        "targetSurfaceId": "process-logs",
+        "renderer": "native",
+        "title": "Processes",
+        "titleI18n": {
+          "en-US": "Processes",
+          "zh-CN": "进程"
+        },
+        "icon": "terminal",
+        "badge": {
+          "$bind": "badge",
+          "fallback": ""
+        },
+        "view": {
+          "type": "badge",
+          "label": {
+            "$bind": "badge",
+            "fallback": ""
+          },
+          "tone": "neutral"
+        }
+      },
+      {
+        "id": "composer-processes",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.composer.toolbar",
+        "scope": "session",
+        "surfaceId": "capsule",
+        "targetSurfaceId": "process-logs",
+        "renderer": "native",
+        "title": "Processes",
+        "titleI18n": {
+          "en-US": "Processes",
+          "zh-CN": "进程"
+        },
+        "icon": "terminal",
+        "badge": {
+          "$bind": "badge",
+          "fallback": ""
+        },
+        "view": {
+          "type": "badge",
+          "label": {
+            "$bind": "badge",
+            "fallback": ""
+          },
+          "tone": "neutral"
+        }
+      },
+      {
+        "id": "capsule-section",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.capsule.section",
+        "scope": "session",
+        "surfaceId": "capsule",
+        "renderer": "native",
+        "title": "Processes",
+        "titleI18n": {
+          "en-US": "Processes",
+          "zh-CN": "进程"
+        },
+        "icon": "terminal",
+        "actions": [
+          {
+            "id": "stop",
+            "title": "Stop",
+            "titleI18n": {
+              "en-US": "Stop",
+              "zh-CN": "停止"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          },
+          {
+            "id": "selectProcess",
+            "title": "Select process",
+            "titleI18n": {
+              "en-US": "Select process",
+              "zh-CN": "选择进程"
+            },
+            "access": "read",
+            "requires": []
+          }
+        ],
+        "view": {
+          "type": "column",
+          "gap": "none",
+          "when": {
+            "$bind": "hasRunning"
+          },
+          "children": [
+            {
+              "type": "row",
+              "density": "header",
+              "gap": "xs",
+              "children": [
+                {
+                  "type": "text",
+                  "text": {
+                    "$i18n": {
+                      "en-US": "Processes",
+                      "zh-CN": "进程"
+                    }
+                  },
+                  "tone": "subtle",
+                  "size": "base"
+                },
+                {
+                  "type": "text",
+                  "text": {
+                    "$i18n": {
+                      "en-US": "{count} running",
+                      "zh-CN": "{count} 个运行中"
+                    },
+                    "params": {
+                      "count": {
+                        "$bind": "runningCount",
+                        "fallback": 0
+                      }
+                    }
+                  },
+                  "tone": "subtlest",
+                  "size": "sm"
+                }
+              ]
+            },
+            {
+              "type": "list",
+              "gap": "none",
+              "each": {
+                "$bind": "processes",
+                "fallback": []
+              },
+              "template": {
+                "type": "row",
+                "density": "item",
+                "align": "start",
+                "gap": "sm",
+                "action": "selectProcess",
+                "params": {
+                  "id": {
+                    "$bind": "$item.id"
+                  }
+                },
+                "openSurface": {
+                  "surfaceId": "process-logs",
+                  "params": {
+                    "id": {
+                      "$bind": "$item.id"
+                    }
+                  }
+                },
+                "children": [
+                  {
+                    "type": "icon",
+                    "name": "terminal",
+                    "tone": "subtle"
+                  },
+                  {
+                    "type": "column",
+                    "gap": "xs",
+                    "grow": true,
+                    "children": [
+                      {
+                        "type": "text",
+                        "text": {
+                          "$bind": "$item.displayTitle",
+                          "fallback": {
+                            "$i18n": {
+                              "en-US": "process",
+                              "zh-CN": "进程"
+                            }
+                          }
+                        },
+                        "clamp": 2
+                      },
+                      {
+                        "type": "row",
+                        "justify": "between",
+                        "gap": "sm",
+                        "children": [
+                          {
+                            "type": "text",
+                            "elapsedSince": {
+                              "$bind": "$item.startedAt"
+                            },
+                            "tone": "subtle",
+                            "size": "base"
+                          },
+                          {
+                            "type": "button",
+                            "title": {
+                              "$i18n": {
+                                "en-US": "Stop",
+                                "zh-CN": "停止"
+                              }
+                            },
+                            "action": "stop",
+                            "tone": "ghost",
+                            "size": "xs",
+                            "icon": "stop",
+                            "when": {
+                              "$bind": "$item.running"
+                            },
+                            "params": {
+                              "id": {
+                                "$bind": "$item.id"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "process-logs",
+        "kind": "ui",
+        "version": 1,
+        "slot": "workspace.sidePane.tab",
+        "scope": "session",
+        "surfaceId": "process-logs",
+        "renderer": "native",
+        "title": "Processes",
+        "titleI18n": {
+          "en-US": "Processes",
+          "zh-CN": "进程"
+        },
+        "icon": "terminal",
+        "actions": [
+          {
+            "id": "selectProcess",
+            "title": "Select process",
+            "titleI18n": {
+              "en-US": "Select process",
+              "zh-CN": "选择进程"
+            },
+            "access": "read",
+            "requires": []
+          },
+          {
+            "id": "stop",
+            "title": "Stop",
+            "titleI18n": {
+              "en-US": "Stop",
+              "zh-CN": "停止"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          },
+          {
+            "id": "clearFinished",
+            "title": "Clear",
+            "titleI18n": {
+              "en-US": "Clear",
+              "zh-CN": "清空"
+            },
+            "access": "write",
+            "requires": []
+          }
+        ],
+        "view": {
+          "type": "column",
+          "gap": "none",
+          "children": [
+            {
+              "type": "row",
+              "density": "toolbar",
+              "gap": "xs",
+              "wrap": true,
+              "when": {
+                "$bind": "hasMultiple"
+              },
+              "children": [
+                {
+                  "type": "list",
+                  "direction": "row",
+                  "wrap": true,
+                  "gap": "xs",
+                  "each": {
+                    "$bind": "processes",
+                    "fallback": []
+                  },
+                  "template": {
+                    "type": "button",
+                    "title": {
+                      "$bind": "$item.displaySummary",
+                      "fallback": {
+                        "$i18n": {
+                          "en-US": "process",
+                          "zh-CN": "进程"
+                        }
+                      }
+                    },
+                    "action": "selectProcess",
+                    "tone": "ghost",
+                    "active": {
+                      "$bind": "$item.selected"
+                    },
+                    "size": "xs",
+                    "params": {
+                      "id": {
+                        "$bind": "$item.id"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "density": "toolbar",
+              "justify": "between",
+              "gap": "sm",
+              "when": {
+                "$bind": "hasProcesses"
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "text": {
+                    "$bind": "activeTitle",
+                    "fallback": {
+                      "$i18n": {
+                        "en-US": "Processes",
+                        "zh-CN": "进程"
+                      }
+                    }
+                  },
+                  "tone": "subtle",
+                  "size": "sm",
+                  "clamp": 1
+                },
+                {
+                  "type": "row",
+                  "gap": "xs",
+                  "children": [
+                    {
+                      "type": "button",
+                      "title": {
+                        "$i18n": {
+                          "en-US": "Stop",
+                          "zh-CN": "停止"
+                        }
+                      },
+                      "action": "stop",
+                      "tone": "ghost",
+                      "size": "xs",
+                      "icon": "stop",
+                      "when": {
+                        "$bind": "activeRunning"
+                      },
+                      "params": {
+                        "id": {
+                          "$bind": "activeProcessId"
+                        }
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "title": {
+                        "$i18n": {
+                          "en-US": "Clear",
+                          "zh-CN": "清空"
+                        }
+                      },
+                      "action": "clearFinished",
+                      "tone": "ghost",
+                      "size": "xs",
+                      "icon": "trash",
+                      "when": {
+                        "$bind": "hasFinished"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "log",
+              "presentation": "panel",
+              "running": {
+                "$bind": "activeRunning"
+              },
+              "streamId": {
+                "$bind": "activeStreamId",
+                "fallback": "none"
+              },
+              "maxLines": 2000
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

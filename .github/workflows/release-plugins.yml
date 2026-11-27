@@ -1,0 +1,81 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - "picode-*-v*"
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: "Plugin directory name under plugins/ (e.g. picode-plan)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve plugin and tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            PLUGIN="${TAG%-v*}"
+            VERSION="${TAG##*-v}"
+          else
+            PLUGIN="${{ inputs.plugin }}"
+            VERSION="$(node -p "require('./plugins/${PLUGIN}/.picode-plugin/plugin.json').version")"
+            TAG="${PLUGIN}-v${VERSION}"
+          fi
+          MANIFEST_VERSION="$(node -p "require('./plugins/${PLUGIN}/.picode-plugin/plugin.json').version")"
+          if [ "${VERSION}" != "${MANIFEST_VERSION}" ]; then
+            echo "Tag version ${VERSION} does not match plugin.json version ${MANIFEST_VERSION}"
+            exit 1
+          fi
+          echo "plugin=${PLUGIN}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Build UI and test plugin
+        working-directory: plugins/${{ steps.meta.outputs.plugin }}
+        run: |
+          set -euo pipefail
+          if [ -d ui-src ]; then
+            npm ci
+            npm run build:ui
+          fi
+          npm test
+          python3 scripts/pack.py
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PLUGIN: ${{ steps.meta.outputs.plugin }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          ZIP="plugins/${PLUGIN}/dist/${PLUGIN}-${VERSION}.zip"
+          SHA="${ZIP}.sha256"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "${PLUGIN} v${VERSION}" --notes "Official PiCode native plugin release for ${PLUGIN} v${VERSION}."
+          fi
+          gh release upload "$TAG" "$ZIP" "$SHA" --clobber

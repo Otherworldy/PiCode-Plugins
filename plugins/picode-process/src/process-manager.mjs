@@ -1,0 +1,381 @@
+import { accessSync, constants as fsConstants } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { basename, win32 } from "node:path";
+
+const MAX_LOG_CHARS = 64 * 1024;
+const KILL_GRACE_MS = 2500;
+
+function pathExists(filePath) {
+  try {
+    accessSync(filePath, fsConstants.F_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isLegacyWslBashPath(shellPath, env = process.env) {
+  const normalized = win32.normalize(shellPath).toLowerCase();
+  const systemRoot = env.SystemRoot;
+  if (systemRoot && /^[a-z]:[\\/]/i.test(systemRoot)) {
+    return ["System32", "Sysnative"].some(
+      (dir) => normalized === win32.join(systemRoot, dir, "bash.exe").toLowerCase(),
+    );
+  }
+  return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
+}
+
+function makeBashSpec(file, env, dialect) {
+  if (isLegacyWslBashPath(file, env)) {
+    return { dialect, file, args: ["-s"], commandTransport: "stdin", shell: false };
+  }
+  return { dialect, file, args: ["-c"], commandTransport: "argv", shell: false };
+}
+
+function defaultFindCommand(executable, platform) {
+  try {
+    const tool = platform === "win32" ? "where" : "which";
+    const res = spawnSync(tool, [executable], {
+      encoding: "utf8",
+      timeout: 3000,
+      windowsHide: true,
+    });
+    if (res.status === 0 && res.stdout) {
+      return res.stdout
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    }
+  } catch {
+    // ignore command lookup failures
+  }
+  return [];
+}
+
+/**
+ * 解析后台进程优先使用的 Shell：
+ * - Windows 优先 Git Bash（SHELL -> 常见 Git 安装目录 -> git.exe 推导 -> PATH 中的 bash.exe），
+ *   全部缺失时再回退系统默认 shell（cmd.exe），避免 POSIX 语法直接报“不是内部或外部命令”。
+ * - POSIX 优先 SHELL / `/bin/bash` / PATH `bash`，缺失时回退 `sh`。
+ */
+export function resolveProcessShell(options = {}) {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const exists = options.exists ?? pathExists;
+  const findCommand = options.findCommand ?? ((cmd) => defaultFindCommand(cmd, platform));
+  const customShell = options.customShell;
+
+  if (customShell === "system") {
+    return { dialect: "system", shell: true };
+  }
+  if (typeof customShell === "string" && customShell.trim()) {
+    const trimmed = customShell.trim();
+    if (exists(trimmed)) {
+      return makeBashSpec(trimmed, env, platform === "win32" ? "git-bash" : "posix");
+    }
+    return { dialect: "system", shell: true };
+  }
+
+  if (platform === "win32") {
+    const envShell = typeof env.SHELL === "string" ? env.SHELL.trim() : "";
+    if (envShell && /^bash(?:\.exe)?$/i.test(win32.basename(envShell)) && exists(envShell)) {
+      return makeBashSpec(envShell, env, "git-bash");
+    }
+
+    const candidates = [];
+    for (const root of [env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramW6432]) {
+      if (root) candidates.push(win32.join(root, "Git", "bin", "bash.exe"));
+    }
+    if (env.LOCALAPPDATA) {
+      candidates.push(win32.join(env.LOCALAPPDATA, "Programs", "Git", "bin", "bash.exe"));
+    }
+    candidates.push(
+      "C:\\Program Files\\Git\\bin\\bash.exe",
+      "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+    );
+
+    for (const candidate of candidates) {
+      if (exists(candidate)) {
+        return makeBashSpec(candidate, env, "git-bash");
+      }
+    }
+
+    for (const gitExe of findCommand("git")) {
+      const gitDir = win32.dirname(gitExe);
+      const inferred = [
+        win32.normalize(win32.join(gitDir, "..", "bin", "bash.exe")),
+        win32.normalize(win32.join(gitDir, "..", "..", "bin", "bash.exe")),
+      ];
+      for (const candidate of inferred) {
+        if (exists(candidate)) {
+          return makeBashSpec(candidate, env, "git-bash");
+        }
+      }
+    }
+
+    for (const bashOnPath of findCommand("bash.exe")) {
+      if (exists(bashOnPath) && !isLegacyWslBashPath(bashOnPath, env)) {
+        return makeBashSpec(bashOnPath, env, "git-bash");
+      }
+    }
+    for (const bashOnPath of findCommand("bash.exe")) {
+      if (exists(bashOnPath)) {
+        return makeBashSpec(bashOnPath, env, "git-bash");
+      }
+    }
+
+    return { dialect: "system", shell: true };
+  }
+
+  const envShell = typeof env.SHELL === "string" ? env.SHELL.trim() : "";
+  if (envShell && /^(?:bash|zsh)$/i.test(basename(envShell)) && exists(envShell)) {
+    return makeBashSpec(envShell, env, "posix");
+  }
+
+  for (const candidate of ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash", "/opt/homebrew/bin/bash"]) {
+    if (exists(candidate)) {
+      return makeBashSpec(candidate, env, "posix");
+    }
+  }
+
+  for (const bashOnPath of findCommand("bash")) {
+    if (exists(bashOnPath)) {
+      return makeBashSpec(bashOnPath, env, "posix");
+    }
+  }
+
+  if (exists("/bin/sh")) {
+    return makeBashSpec("/bin/sh", env, "posix");
+  }
+  return { dialect: "system", shell: true };
+}
+
+export function createProcessManager(options = {}) {
+  const defaultCwd = options.cwd ?? process.cwd();
+  const onChange = options.onChange ?? (() => {});
+  const onOutput = options.onOutput ?? (() => {});
+
+  const processes = new Map();
+  let nextId = 1;
+  let disposed = false;
+
+  function appendLog(proc, chunk) {
+    if (!chunk) return;
+    proc.log += chunk;
+    if (proc.log.length > MAX_LOG_CHARS) {
+      proc.log = proc.log.slice(proc.log.length - MAX_LOG_CHARS);
+    }
+    onOutput(proc, chunk);
+  }
+
+  function snapshotRow(proc) {
+    const running = proc.status === "running" || proc.status === "terminating";
+    return {
+      id: proc.id,
+      streamId: proc.streamId,
+      name: proc.name,
+      command: proc.command,
+      cwd: proc.cwd,
+      status: proc.status,
+      running,
+      pid: proc.pid ?? null,
+      exitCode: proc.exitCode,
+      startedAt: proc.startedAt,
+      endedAt: proc.endedAt,
+      summary: `${proc.name} (${proc.status})`,
+    };
+  }
+
+  function list(statusFilter) {
+    const all = [...processes.values()].map(snapshotRow);
+    if (!statusFilter || statusFilter === "all") return all;
+    if (statusFilter === "running") return all.filter((p) => p.running);
+    return all.filter((p) => !p.running);
+  }
+
+  function start({ command, name, cwd }) {
+    if (disposed) throw new Error("Process manager has been disposed");
+    const cmdText = typeof command === "string" ? command.trim() : "";
+    if (!cmdText) throw new Error("command must be a non-empty string");
+    const id = `proc_${nextId++}`;
+    const label = (typeof name === "string" && name.trim()) || cmdText.split(/\s+/)[0] || id;
+    const workDir = (typeof cwd === "string" && cwd.trim()) || defaultCwd;
+
+    const shellSpec = resolveProcessShell({ customShell: options.shell });
+    const spawnEnv = shellSpec.file
+      ? { ...process.env, SHELL: shellSpec.file, GIT_EDITOR: "true" }
+      : process.env;
+    const child = shellSpec.file
+      ? spawn(
+          shellSpec.file,
+          shellSpec.commandTransport === "stdin" ? shellSpec.args : [...shellSpec.args, cmdText],
+          {
+            cwd: workDir,
+            env: spawnEnv,
+            shell: false,
+            detached: process.platform !== "win32",
+            windowsHide: true,
+            stdio: [shellSpec.commandTransport === "stdin" ? "pipe" : "ignore", "pipe", "pipe"],
+          },
+        )
+      : spawn(cmdText, {
+          cwd: workDir,
+          env: spawnEnv,
+          shell: true,
+          detached: process.platform !== "win32",
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+
+    if (shellSpec.commandTransport === "stdin" && child.stdin) {
+      child.stdin.write(`${cmdText}\n`);
+      child.stdin.end();
+    }
+
+    const proc = {
+      id,
+      streamId: `proc-${id}`,
+      name: label,
+      command: cmdText,
+      cwd: workDir,
+      status: "running",
+      pid: child.pid ?? null,
+      exitCode: null,
+      startedAt: Date.now(),
+      endedAt: null,
+      log: "",
+      child,
+    };
+    processes.set(id, proc);
+    onChange();
+
+    child.stdout?.on("data", (buf) => appendLog(proc, buf.toString("utf8")));
+    child.stderr?.on("data", (buf) => appendLog(proc, buf.toString("utf8")));
+    child.on("error", (err) => {
+      appendLog(proc, `\n[process error] ${err.message}\n`);
+      proc.status = "failed";
+      proc.endedAt = Date.now();
+      onChange();
+    });
+    child.on("close", (code, signal) => {
+      if (proc.status === "terminating") {
+        proc.status = "killed";
+      } else {
+        proc.status = code === 0 ? "completed" : "failed";
+      }
+      proc.exitCode = code ?? (signal ? 1 : null);
+      proc.endedAt = Date.now();
+      onChange();
+    });
+
+    return snapshotRow(proc);
+  }
+
+  function output(id, tailLines = 200) {
+    const proc = processes.get(id);
+    if (!proc) return null;
+    const lines = proc.log.split(/\r?\n/);
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    const limit = Math.max(1, Math.min(Number(tailLines) || 200, 2000));
+    return {
+      ...snapshotRow(proc),
+      lines: lines.slice(-limit),
+      text: lines.slice(-limit).join("\n"),
+    };
+  }
+
+  function forceKillPid(pid) {
+    if (!pid) return;
+    try {
+      if (process.platform === "win32") {
+        spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+      } else {
+        process.kill(-pid, "SIGKILL");
+      }
+    } catch {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // already exited
+      }
+    }
+  }
+
+  async function stop(id) {
+    const proc = processes.get(id);
+    if (!proc) return { ok: false, reason: "not_found" };
+    if (proc.status !== "running" && proc.status !== "terminating") {
+      return { ok: true, alreadyExited: true, process: snapshotRow(proc) };
+    }
+    proc.status = "terminating";
+    onChange();
+
+    const exited = new Promise((resolve) => {
+      if (proc.child.exitCode !== null || proc.child.killed) {
+        resolve(true);
+        return;
+      }
+      proc.child.once("close", () => resolve(true));
+      setTimeout(() => {
+        if (proc.child.exitCode === null) forceKillPid(proc.pid);
+        resolve(true);
+      }, KILL_GRACE_MS).unref();
+    });
+
+    try {
+      if (process.platform === "win32" && proc.pid) {
+        spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+      } else if (proc.pid) {
+        try {
+          process.kill(-proc.pid, "SIGTERM");
+        } catch {
+          proc.child.kill("SIGTERM");
+        }
+      } else {
+        proc.child.kill("SIGTERM");
+      }
+    } catch {
+      // ignore signal errors if already closing
+    }
+
+    await exited;
+    return { ok: true, process: snapshotRow(proc) };
+  }
+
+  function clearFinished() {
+    let removed = 0;
+    for (const [id, proc] of processes.entries()) {
+      if (proc.status !== "running" && proc.status !== "terminating") {
+        processes.delete(id);
+        removed += 1;
+      }
+    }
+    if (removed > 0) onChange();
+    return { removed };
+  }
+
+  async function disposeAll() {
+    if (disposed) return;
+    disposed = true;
+    const runningIds = [...processes.values()]
+      .filter((p) => p.status === "running" || p.status === "terminating")
+      .map((p) => p.id);
+    await Promise.allSettled(runningIds.map((id) => stop(id)));
+  }
+
+  return {
+    start,
+    list,
+    output,
+    stop,
+    clearFinished,
+    disposeAll,
+  };
+}

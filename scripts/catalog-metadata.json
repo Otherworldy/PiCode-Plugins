@@ -1,0 +1,82 @@
+{
+  "name": "picode-plugins-official",
+  "description": "Official PiCode native plugins marketplace: Plan Mode, UI Design, Workspace Memory, Background Processes, and Ask Me.",
+  "featured": [
+    "picode-plan",
+    "picode-ui-design",
+    "picode-memory",
+    "picode-process",
+    "picode-ask-me"
+  ],
+  "author": {
+    "name": "PiCode",
+    "url": "https://github.com/Otherworldy/PiCode-Plugins"
+  },
+  "plugins": {
+    "picode-plan": {
+      "displayName": "Plan Mode",
+      "displayName_i18n": {
+        "en-US": "Plan Mode",
+        "zh-CN": "计划模式"
+      },
+      "description": "Read-only planning mode with interactive Markdown plan review and session task progress.",
+      "description_i18n": {
+        "en-US": "Read-only planning mode with interactive Markdown plan review and session task progress.",
+        "zh-CN": "只读调研与规划模式，提供交互式 Markdown 计划审阅与会话步骤进度跟踪。"
+      },
+      "category": "productivity"
+    },
+    "picode-ui-design": {
+      "displayName": "UI Design",
+      "displayName_i18n": {
+        "en-US": "UI Design",
+        "zh-CN": "UI 设计"
+      },
+      "description": "Build and annotate self-contained HTML UI prototypes under designs/ in an isolated offline preview before coding.",
+      "description_i18n": {
+        "en-US": "Build and annotate self-contained HTML UI prototypes under designs/ in an isolated offline preview before coding.",
+        "zh-CN": "编码前在 designs/ 下构建自包含 HTML 原型，支持隔离离线预览与元素级批注。"
+      },
+      "category": "developer-tools"
+    },
+    "picode-memory": {
+      "displayName": "Workspace Memory",
+      "displayName_i18n": {
+        "en-US": "Workspace Memory",
+        "zh-CN": "项目记忆"
+      },
+      "description": "Persistent project-scoped memory with layered settings, automatic extraction, and diff-reviewed consolidation.",
+      "description_i18n": {
+        "en-US": "Persistent project-scoped memory with layered settings, automatic extraction, and diff-reviewed consolidation.",
+        "zh-CN": "项目级持久化记忆，支持全局默认与工作区覆盖配置、自动抽取与差异预览合并。"
+      },
+      "category": "productivity"
+    },
+    "picode-process": {
+      "displayName": "Background Processes",
+      "displayName_i18n": {
+        "en-US": "Background Processes",
+        "zh-CN": "后台进程"
+      },
+      "description": "Run and monitor background shell processes with live log streaming and lifecycle controls.",
+      "description_i18n": {
+        "en-US": "Run and monitor background shell processes with live log streaming and lifecycle controls.",
+        "zh-CN": "管理后台 Shell 进程，支持实时日志流、输出检索与进程启停控制。"
+      },
+      "category": "developer-tools"
+    },
+    "picode-ask-me": {
+      "displayName": "Ask Me",
+      "displayName_i18n": {
+        "en-US": "Ask Me",
+        "zh-CN": "结构化提问"
+      },
+      "description": "Ask structured clarifying questions with interactive options through the PiCode native Host API.",
+      "description_i18n": {
+        "en-US": "Ask structured clarifying questions with interactive options through the PiCode native Host API.",
+        "zh-CN": "通过 PiCode 原生插件 Host API 发起带选项的结构化澄清提问。"
+      },
+      "category": "utilities"
+    }
+  }
+}
