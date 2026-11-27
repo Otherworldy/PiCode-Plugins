@@ -62,11 +62,17 @@ const MESSAGES = {
     beforeLabel: "Before",
     afterLabel: "After",
     noModelWarning: "Select or configure a model first before running Consolidation.",
-    catProject: "project",
-    catTodo: "todo",
-    catExtension: "extension",
-    catUi: "ui",
-    catProtocol: "protocol",
+    errorConsolidateFailed: "Consolidation failed",
+    errorSaveConfig: "Failed to save configuration",
+    errorSaveMemory: "Failed to save",
+    errorDeleteMemory: "Failed to delete",
+    errorStartConsolidate: "Failed to start consolidation",
+    errorApplyConsolidate: "Failed to apply consolidation",
+    catProject: "Project",
+    catTodo: "Todo",
+    catExtension: "Extension",
+    catUi: "UI",
+    catProtocol: "Protocol",
   },
   "zh-CN": {
     title: "项目记忆",
@@ -125,15 +131,34 @@ const MESSAGES = {
     beforeLabel: "变更前",
     afterLabel: "变更后",
     noModelWarning: "请先选择或配置一个可用模型，再运行整理预览。",
-    catProject: "project",
-    catTodo: "todo",
-    catExtension: "extension",
-    catUi: "ui",
-    catProtocol: "protocol",
+    errorConsolidateFailed: "记忆整理失败",
+    errorSaveConfig: "保存配置失败",
+    errorSaveMemory: "保存记忆失败",
+    errorDeleteMemory: "删除记忆失败",
+    errorStartConsolidate: "启动整理任务失败",
+    errorApplyConsolidate: "应用整理结果失败",
+    catProject: "项目",
+    catTodo: "待办",
+    catExtension: "扩展",
+    catUi: "界面",
+    catProtocol: "协议",
   },
 } as const;
 
 export type MessageKey = keyof (typeof MESSAGES)["en-US"];
+
+const CATEGORY_KEY_MAP: Record<string, MessageKey> = {
+  project: "catProject",
+  todo: "catTodo",
+  extension: "catExtension",
+  ui: "catUi",
+  protocol: "catProtocol",
+};
+
+export function categoryLabel(locale: Locale, category: string): string {
+  const key = CATEGORY_KEY_MAP[category.toLowerCase()];
+  return key ? t(locale, key) : category;
+}
 
 export function t(locale: Locale, key: MessageKey, params?: Record<string, string | number>): string {
   let text: string = MESSAGES[locale][key] ?? MESSAGES["en-US"][key] ?? key;

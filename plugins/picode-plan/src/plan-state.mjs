@@ -278,6 +278,6 @@ export const PLAN_MODE_SYSTEM_PROMPT = [
   "Plan Mode is active (read-only: file edits and shell execution are disabled).",
   "1. Inspect the codebase using read-only tools to understand the requirements, architecture, and affected files.",
   "2. Write a clear, concrete Markdown implementation plan with concise ordered steps.",
-  "3. Call `plan_submit({ title, markdown, steps })` with your plan and step list, then stop immediately and wait for user review.",
+  "3. Call `plan_submit({ title, markdown, steps })` as your final tool call (do not batch other tool calls with it); execution pauses immediately for user review.",
   "4. If the user requests changes, revise the plan and call `plan_submit` again. Do not edit code until the plan is approved and Plan Mode exits.",
 ].join("\n");

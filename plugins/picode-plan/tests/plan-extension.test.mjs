@@ -139,9 +139,12 @@ function createMockHarness({ initialActiveMode = null, branchEntries = [] } = {}
       for (const l of modeListeners) l(isOwn, isOwn ? next.modeId : null);
     },
     async emit(name, event = {}) {
+      let result;
       for (const h of events.get(name) ?? []) {
-        await h(event, ctx);
+        const r = await h(event, ctx);
+        if (r !== undefined) result = r;
       }
+      return result;
     },
   };
 }
@@ -443,5 +446,68 @@ describe("picode-plan extension lifecycle", () => {
     assert.equal(changesAfterDismiss.status, "changes_requested");
     assert.equal(h.sentMessages.length, 2);
     assert.match(h.sentMessages[1], /Revise step 2/);
+  });
+
+  it("terminates the agent loop immediately on plan_submit, blocks trailing same-turn tool calls, resets on before_agent_start, and settles hold on manual mode exit", async () => {
+    const h = createMockHarness({
+      initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" },
+    });
+
+    const submitTool = h.tools.get("plan_submit");
+    assert.ok(submitTool);
+    assert.equal(submitTool.executionMode, "sequential");
+
+    // Before submission, tool_call is allowed
+    assert.equal(await h.emit("tool_call", { toolName: "read" }), undefined);
+
+    const submitRes = await submitTool.execute("tc-stop-1", {
+      title: "Stop Loop Plan",
+      markdown: "# Stop Loop Plan",
+      steps: [{ id: "s1", title: "Step 1", status: "pending" }],
+    });
+    assert.equal(submitRes.terminate, true);
+
+    // Trailing tool calls queued in the same turn while pending are blocked and terminating
+    const blocked = await h.emit("tool_call", { toolName: "read" });
+    assert.deepEqual(blocked, {
+      block: true,
+      reason: "Plan submitted for review; wait for user approval before calling more tools.",
+      terminate: true,
+    });
+
+    // A new before_agent_start resets the per-turn block flag even while status is still pending
+    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    assert.equal(await h.emit("tool_call", { toolName: "read" }), undefined);
+
+    // Manually leaving Plan Mode while pending settles the review hold
+    h.setHostMode(null);
+    assert.deepEqual(h.settledHolds, ["plan-review"]);
+
+    // Future turns after requestChanges / approve work normally
+    h.setHostMode({ pluginId: "picode-plan@local", modeId: "plan" });
+    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    const submitRes2 = await submitTool.execute("tc-stop-2", {
+      title: "Stop Loop Plan v2",
+      markdown: "# Stop Loop Plan v2",
+    });
+    assert.equal(submitRes2.terminate, true);
+    assert.equal((await h.emit("tool_call", { toolName: "grep" }))?.block, true);
+
+    await h.callHandlers.get("requestChanges")({
+      revision: 2,
+      feedbackMarkdown: "Add migration rollback step.",
+    });
+    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    assert.equal(await h.emit("tool_call", { toolName: "read" }), undefined);
+
+    await submitTool.execute("tc-stop-3", {
+      title: "Stop Loop Plan v3",
+      markdown: "# Stop Loop Plan v3",
+    });
+    assert.equal((await h.emit("tool_call", { toolName: "grep" }))?.terminate, true);
+
+    await h.callHandlers.get("approve")({ revision: 3 });
+    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    assert.equal(await h.emit("tool_call", { toolName: "edit" }), undefined);
   });
 });

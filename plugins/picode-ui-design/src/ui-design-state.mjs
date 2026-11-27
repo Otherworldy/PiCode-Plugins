@@ -13,7 +13,7 @@ export const UI_DESIGN_SYSTEM_PROMPT = [
   "UI Design Mode is active (designs/*.html only; product code edits and shell execution are disabled).",
   "1. Your sole deliverable is a 100% self-contained single-file HTML prototype under the workspace `designs/` directory (inline CSS, inline JS, inline SVG icons or data URIs only — NO external CDN scripts, stylesheets, fonts, or images, because the preview runs strictly offline).",
   "2. Never replace the HTML prototype with Markdown, ASCII wireframes, or text-only proposals. Never start dev servers, and never invoke bash, powershell, or codemode.",
-  "3. Immediately after writing or editing the HTML file under `designs/`, call `ui_design_submit({ path, title?, summary? })` pointing to that file, then end your turn and wait for user annotations.",
+  "3. Immediately after writing or editing the HTML file under `designs/`, call `ui_design_submit({ path, title?, summary? })` as your final tool call in the turn. Calling `ui_design_submit` immediately pauses the run so the user can inspect and annotate the prototype.",
   "4. When user feedback returns, edit the SAME HTML file under `designs/` and call `ui_design_submit` again. Do not modify any product code until the user approves the design or exits UI Design Mode.",
 ].join("\n");
 

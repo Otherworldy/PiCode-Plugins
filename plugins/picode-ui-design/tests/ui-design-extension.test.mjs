@@ -431,4 +431,68 @@ describe("picode-ui-design extension lifecycle", () => {
     assert.equal(restored?.status, "dismissed");
     assert.equal(restored?.hasPrototype, true);
   });
+
+  it("terminates the agent loop immediately on ui_design_submit, blocks trailing same-turn tool calls, resets on before_agent_start, and settles hold on manual mode exit", async () => {
+    const cwd = makeWorkspace();
+    mkdirSync(join(cwd, "designs"), { recursive: true });
+    writeFileSync(
+      join(cwd, "designs/pause.html"),
+      "<!doctype html><html><body><h1>Pause Test</h1></body></html>",
+    );
+
+    const h = createMockHarness({
+      cwd,
+      initialActiveMode: { pluginId: "picode-ui-design@local", modeId: "ui-design" },
+    });
+    const submit = h.tools.get("ui_design_submit");
+    assert.equal(submit?.executionMode, "sequential");
+
+    // Before submitting, tool_call is not blocked
+    assert.equal(await h.emit("tool_call", { toolName: "read" }), undefined);
+
+    const res = await submit.execute(
+      "t-submit",
+      { path: "designs/pause.html", title: "Pause Prototype" },
+      undefined,
+      undefined,
+      h.ctx,
+    );
+    assert.equal(res.terminate, true);
+    assert.equal(h.reviewHolds.length, 1);
+
+    // Trailing tool calls in the same turn are blocked with terminate: true
+    const blocked = await h.emit("tool_call", { toolName: "read" });
+    assert.equal(blocked?.block, true);
+    assert.equal(blocked?.terminate, true);
+
+    // turn_end after ui_design_submit must not trigger an auto-continuation nudge
+    const turnEnd = await h.emit("turn_end", {
+      outcome: "completed",
+      message: { role: "assistant", content: [] },
+      toolResults: [{ toolName: "ui_design_submit" }],
+      entries: [],
+    });
+    assert.equal(turnEnd, undefined);
+
+    // Next turn resets submittedThisTurn so normal tool calls are not blocked
+    await h.emit("before_agent_start", {
+      messageType: "user",
+      systemPromptOptions: { sections: {} },
+    });
+    assert.equal(await h.emit("tool_call", { toolName: "read" }), undefined);
+
+    // Submit again, then manually exit UI Design Mode -> settles review hold and unblocks tool_call
+    await submit.execute(
+      "t-submit-2",
+      { path: "designs/pause.html", title: "Pause Prototype v2" },
+      undefined,
+      undefined,
+      h.ctx,
+    );
+    assert.equal((await h.emit("tool_call", { toolName: "read" }))?.block, true);
+
+    h.setHostMode(null);
+    assert.deepEqual(h.settledHolds, ["ui-design-review"]);
+    assert.equal(await h.emit("tool_call", { toolName: "read" }), undefined);
+  });
 });

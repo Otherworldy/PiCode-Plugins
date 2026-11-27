@@ -30,6 +30,13 @@ describe("picode-memory manifest", () => {
     assert.equal(manifest.userConfig?.extractModel?.default, "");
     assert.equal(manifest.userConfig?.expiryDays?.default, 90);
 
+    for (const [key, field] of Object.entries(manifest.userConfig ?? {})) {
+      assert.ok(field.titleI18n?.["en-US"], `userConfig.${key} missing en-US titleI18n`);
+      assert.ok(field.titleI18n?.["zh-CN"], `userConfig.${key} missing zh-CN titleI18n`);
+      assert.ok(field.descriptionI18n?.["en-US"], `userConfig.${key} missing en-US descriptionI18n`);
+      assert.ok(field.descriptionI18n?.["zh-CN"], `userConfig.${key} missing zh-CN descriptionI18n`);
+    }
+
     const entries = manifest.contributions.entries;
     assert.equal(entries.length, 5);
 

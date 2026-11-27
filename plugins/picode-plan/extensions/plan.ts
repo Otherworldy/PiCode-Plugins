@@ -42,6 +42,8 @@ export function createPlanExtension() {
     const gui = getPluginGui(pi);
     let state = createInitialPlanState();
     let restoredFromSession = false;
+    // 标记本轮已提交计划，用于拦截同轮内排队跟在 plan_submit 之后的额外工具调用
+    let submittedThisTurn = false;
 
     const isOwnPlanMode = (active: { pluginId?: string; modeId?: string } | null | undefined): boolean => {
       if (!active || active.modeId !== PLAN_MODE_ID) return false;
@@ -81,7 +83,13 @@ export function createPlanExtension() {
           : null;
 
       gui.onModeChange((active: boolean, modeId: string | null) => {
-        modeActive = Boolean(active && modeId === PLAN_MODE_ID);
+        const nextActive = Boolean(active && modeId === PLAN_MODE_ID);
+        modeActive = nextActive;
+        if (!nextActive && state.status === "pending") {
+          // 外部手动退出计划模式时释放审阅挂起，避免会话保持阻塞
+          submittedThisTurn = false;
+          gui.settleReviewHold(PLAN_REVIEW_SURFACE_ID);
+        }
         publishAll();
       });
 
@@ -99,6 +107,7 @@ export function createPlanExtension() {
         // 同步更新状态，防止双击或桌面/手机双端并发批准重复发送用户消息
         const approvedState = approvePlan(state, notes);
         state = approvedState;
+        submittedThisTurn = false;
         persist();
         publishAll();
         gui.settleReviewHold(PLAN_REVIEW_SURFACE_ID);
@@ -133,6 +142,7 @@ export function createPlanExtension() {
         }
         const nextState = requestPlanChanges(state, feedbackMarkdown);
         state = nextState;
+        submittedThisTurn = false;
         persist();
         publishAll();
         gui.settleReviewHold(PLAN_REVIEW_SURFACE_ID);
@@ -159,6 +169,7 @@ export function createPlanExtension() {
           };
         }
         state = dismissPlan(state);
+        submittedThisTurn = false;
         persist();
         publishAll();
         gui.settleReviewHold(PLAN_REVIEW_SURFACE_ID);
@@ -171,10 +182,12 @@ export function createPlanExtension() {
     }
 
     pi.on?.("session_start", (_event: any, ctx: any) => {
+      submittedThisTurn = false;
       restoreFromContext(ctx, true);
     });
 
     pi.on?.("before_agent_start", (event: any, ctx: any) => {
+      submittedThisTurn = false;
       restoreFromContext(ctx, false);
       const sections = event?.systemPromptOptions?.sections;
       if (!sections || typeof sections !== "object") return;
@@ -185,9 +198,21 @@ export function createPlanExtension() {
       }
     });
 
+    pi.on?.("tool_call", () => {
+      // 同轮中 plan_submit 执行后拦截后续工具调用并返回 terminate: true，确保整个 batch 立即终止循环
+      if (submittedThisTurn && state.status === "pending") {
+        return {
+          block: true,
+          reason: "Plan submitted for review; wait for user approval before calling more tools.",
+          terminate: true,
+        };
+      }
+    });
+
     pi.registerTool({
       name: "plan_submit",
       label: "Submit Plan",
+      executionMode: "sequential",
       description:
         "Submit a Markdown implementation plan and ordered step checklist for user review, then pause for approval or change requests.",
       parameters: Type.Object({
@@ -205,6 +230,7 @@ export function createPlanExtension() {
           markdown: params?.markdown,
           steps: params?.steps,
         });
+        submittedThisTurn = true;
         restoredFromSession = true;
         persist();
         publishAll();
@@ -224,6 +250,7 @@ export function createPlanExtension() {
             title: state.title,
             stepCount: state.steps.length,
           },
+          terminate: true,
         };
       },
     });

@@ -35,6 +35,8 @@ export function createUiDesignExtension() {
     let state = createInitialUiDesignState();
     let restoredFromSession = false;
     let lastCwd = "";
+    // 标记本轮已提交原型，用于拦截同轮内跟在 ui_design_submit 之后的额外工具调用
+    let submittedThisTurn = false;
 
     const isOwnUiDesignMode = (
       active: { pluginId?: string; modeId?: string } | null | undefined,
@@ -99,6 +101,7 @@ export function createUiDesignExtension() {
         modeActive = nextActive;
         if (!nextActive && state.status === "pending") {
           // 外部手动退出模式时释放审阅挂起，避免会话保持阻塞
+          submittedThisTurn = false;
           gui.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
         }
         publishAll();
@@ -127,6 +130,7 @@ export function createUiDesignExtension() {
         // 同步提交批准状态，确保双击或桌面/手机双端并发点击只执行一次退出与发消息
         const approvedState = approveUiDesign(state, comment);
         state = approvedState;
+        submittedThisTurn = false;
         persist();
         publishAll();
         gui.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
@@ -181,6 +185,7 @@ export function createUiDesignExtension() {
         // 同步更新状态，保持 UI 设计模式开启以便模型继续在 designs/ 迭代同一份 HTML
         const nextState = requestUiDesignChanges(state, feedback);
         state = nextState;
+        submittedThisTurn = false;
         persist();
         publishAll();
         gui.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
@@ -208,6 +213,7 @@ export function createUiDesignExtension() {
         }
 
         state = dismissUiDesign(state);
+        submittedThisTurn = false;
         persist();
         publishAll();
         gui.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
@@ -221,10 +227,12 @@ export function createUiDesignExtension() {
     }
 
     pi.on?.("session_start", (_event: any, ctx: any) => {
+      submittedThisTurn = false;
       restoreFromContext(ctx, true);
     });
 
     pi.on?.("before_agent_start", (event: any, ctx: any) => {
+      submittedThisTurn = false;
       restoreFromContext(ctx, false);
       htmlWritten = false;
       reviewOpened = false;
@@ -294,9 +302,21 @@ export function createUiDesignExtension() {
       };
     });
 
+    pi.on?.("tool_call", () => {
+      // 同轮中 ui_design_submit 执行后拦截后续工具调用并返回 terminate: true，确保整个 batch 立即终止循环
+      if (submittedThisTurn && state.status === "pending") {
+        return {
+          block: true,
+          reason: "UI prototype submitted for review; wait for user approval before calling more tools.",
+          terminate: true,
+        };
+      }
+    });
+
     pi.registerTool({
       name: "ui_design_submit",
       label: "Submit UI Prototype",
+      executionMode: "sequential",
       description:
         "Submit a self-contained HTML prototype file under workspace designs/ for offline preview and user element-level annotation, then pause for user review.",
       parameters: Type.Object({
@@ -356,6 +376,7 @@ export function createUiDesignExtension() {
           summary: params?.summary,
           html,
         });
+        submittedThisTurn = true;
         restoredFromSession = true;
         reviewOpened = true;
         persist();
@@ -379,6 +400,7 @@ export function createUiDesignExtension() {
             title: state.title,
             bytes: Buffer.byteLength(html, "utf8"),
           },
+          terminate: true,
         };
       },
     });

@@ -1,6 +1,6 @@
 {
   "name": "picode-ui-design",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "UI Design Mode with strict designs/*.html sandbox, interactive offline HTML prototype review, element annotations, and approval workflow via Pi Extension + PiCode native GUI.",
   "license": "MIT",
   "type": "module",

@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { connectMemoryBridge, type JobSnapshot } from "./bridge.js";
 import { ConsolidatePanel, type ConsolidationPreview } from "./ConsolidatePanel.js";
-import { resolveLocale, t, type Locale } from "./i18n.js";
+import { categoryLabel, resolveLocale, t, type Locale } from "./i18n.js";
 
 interface MemoryItem {
   fileName: string;
@@ -157,7 +157,7 @@ export function App() {
           setConflictMsg(null);
         }
       } else if (snap.status === "failed") {
-        setBannerError(snap.message || "Consolidation failed");
+        setBannerError(snap.message || t(localeRef.current, "errorConsolidateFailed"));
       }
     });
     void refreshDataRef.current();
@@ -176,7 +176,7 @@ export function App() {
       setBannerError(
         res.code === "capability_not_granted"
           ? t(locale, "permissionMissing", { cap: "plugin.config.write" })
-          : (res.message ?? "Failed to save configuration"),
+          : (res.message ?? t(locale, "errorSaveConfig")),
       );
     }
   };
@@ -199,7 +199,7 @@ export function App() {
       setEditorError(
         res.code === "capability_not_granted"
           ? t(locale, "permissionMissing", { cap: "workspace.files.write" })
-          : (res.message ?? "Failed to save"),
+          : (res.message ?? t(locale, "errorSaveMemory")),
       );
       return;
     }
@@ -223,7 +223,7 @@ export function App() {
       setBannerError(
         res.code === "capability_not_granted"
           ? t(locale, "permissionMissing", { cap: "workspace.files.write" })
-          : (res.message ?? "Failed to delete"),
+          : (res.message ?? t(locale, "errorDeleteMemory")),
       );
       return;
     }
@@ -256,7 +256,7 @@ export function App() {
       setBannerError(
         res.code === "capability_not_granted"
           ? t(locale, "permissionMissing", { cap: "app.models.complete" })
-          : (res.message ?? "Failed to start consolidation"),
+          : (res.message ?? t(locale, "errorStartConsolidate")),
       );
     }
   };
@@ -271,7 +271,7 @@ export function App() {
       setBannerError(
         res.code === "capability_not_granted"
           ? t(locale, "permissionMissing", { cap: "workspace.files.write" })
-          : (res.message ?? "Failed to apply consolidation"),
+          : (res.message ?? t(locale, "errorApplyConsolidate")),
       );
       return;
     }
@@ -627,7 +627,7 @@ export function App() {
             <div className="space-y-1 rounded border bg-[var(--surface)] p-2.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-semibold">{activeItem.frontmatter.name || activeItem.fileName}</span>
-                <span className="rounded border px-1.5 py-0.5 font-mono text-[11px]">{activeItem.frontmatter.category}</span>
+                <span className="rounded border px-1.5 py-0.5 text-[11px]">{categoryLabel(locale, activeItem.frontmatter.category)}</span>
                 <span className="rounded border px-1.5 py-0.5 font-mono text-[11px]">{activeItem.frontmatter.type}</span>
                 {activeItem.frontmatter.confirmed ? (
                   <span className="rounded border border-[var(--success)] px-1.5 py-0.5 text-[11px] text-[var(--success)]">
@@ -669,7 +669,7 @@ export function App() {
                         : "bg-[var(--surface)] text-[var(--fg-subtle)] hover:bg-[var(--surface-hover)]"
                     }`}
                   >
-                    {cat === "all" ? t(locale, "allCategories") : cat}
+                    {cat === "all" ? t(locale, "allCategories") : categoryLabel(locale, cat)}
                   </button>
                 ))}
               </div>
@@ -706,8 +706,8 @@ export function App() {
                                 {t(locale, "badgeIdle", { days: item.expiry.daysIdle })}
                               </span>
                             ) : null}
-                            <span className="rounded border px-1.5 py-0.5 font-mono text-[11px] text-[var(--fg-subtle)]">
-                              {item.frontmatter.category}
+                            <span className="rounded border px-1.5 py-0.5 text-[11px] text-[var(--fg-subtle)]">
+                              {categoryLabel(locale, item.frontmatter.category)}
                             </span>
                           </div>
                         </div>

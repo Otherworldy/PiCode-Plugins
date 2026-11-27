@@ -1,6 +1,6 @@
 {
   "name": "picode-memory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Project Memory",
   "displayNameI18n": {
     "en-US": "Project Memory",
@@ -28,25 +28,57 @@
       "type": "boolean",
       "default": false,
       "title": "Enable Project Memory",
-      "description": "Default switch for workspace memory (User layer is global default; override per workspace)."
+      "titleI18n": {
+        "en-US": "Enable Project Memory",
+        "zh-CN": "启用项目记忆"
+      },
+      "description": "Default switch for workspace memory (User layer is global default; override per workspace).",
+      "descriptionI18n": {
+        "en-US": "Default switch for workspace memory (User layer is global default; override per workspace).",
+        "zh-CN": "工作区项目记忆默认开关（用户层为全局默认，可按单个工作区覆盖）。"
+      }
     },
     "autoExtract": {
       "type": "boolean",
       "default": true,
       "title": "Auto-extract after turns",
-      "description": "Automatically extract durable facts after qualifying conversation turns."
+      "titleI18n": {
+        "en-US": "Auto-extract after turns",
+        "zh-CN": "对话轮次后自动抽取"
+      },
+      "description": "Automatically extract durable facts after qualifying conversation turns.",
+      "descriptionI18n": {
+        "en-US": "Automatically extract durable facts after qualifying conversation turns.",
+        "zh-CN": "在满足条件的对话轮次结束后自动抽取可复用事实记忆。"
+      }
     },
     "extractModel": {
       "type": "string",
       "default": "",
       "title": "Extraction Model (provider/model)",
-      "description": "Optional providerId/modelId override; empty follows the active session model."
+      "titleI18n": {
+        "en-US": "Extraction Model (provider/model)",
+        "zh-CN": "抽取模型（provider/model）"
+      },
+      "description": "Optional providerId/modelId override; empty follows the active session model.",
+      "descriptionI18n": {
+        "en-US": "Optional providerId/modelId override; empty follows the active session model.",
+        "zh-CN": "可选的 providerId/modelId 覆盖；留空时跟随当前会话模型。"
+      }
     },
     "expiryDays": {
       "type": "number",
       "default": 90,
       "title": "Idle Expiry Days",
-      "description": "Prune unconfirmed memories after N idle days (0 disables idle pruning)."
+      "titleI18n": {
+        "en-US": "Idle Expiry Days",
+        "zh-CN": "闲置过期天数"
+      },
+      "description": "Prune unconfirmed memories after N idle days (0 disables idle pruning).",
+      "descriptionI18n": {
+        "en-US": "Prune unconfirmed memories after N idle days (0 disables idle pruning).",
+        "zh-CN": "未确认记忆闲置超过 N 天后自动清理（设为 0 表示不按闲置清理）。"
+      }
     }
   },
   "contributions": {
