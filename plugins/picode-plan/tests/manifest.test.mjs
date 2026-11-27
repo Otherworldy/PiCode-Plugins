@@ -48,7 +48,9 @@ describe("picode-plan manifest", () => {
     assert.equal(policy?.kind, "toolPolicy");
     assert.equal(policy?.whenMode, "plan");
     assert.equal(policy?.readOnly, true);
-    assert.equal(policy?.denyShell, true);
+    // 计划模式只拦文件写入：终端保留给只读调研，供模型自证上下文。
+    assert.equal(policy?.allowShell, true);
+    assert.equal(policy?.denyShell, false);
     assert.deepEqual(policy?.tools, ["plan_submit", "plan_progress"]);
 
     const review = entries.find((e) => e.id === "plan-review");

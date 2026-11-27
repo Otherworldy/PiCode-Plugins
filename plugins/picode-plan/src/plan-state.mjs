@@ -275,9 +275,9 @@ export function buildChangesRequestedMessage(state, feedbackMarkdown, annotation
 }
 
 export const PLAN_MODE_SYSTEM_PROMPT = [
-  "Plan Mode is active (read-only: file edits and shell execution are disabled).",
-  "1. Inspect the codebase using read-only tools to understand the requirements, architecture, and affected files.",
-  "2. Write a clear, concrete Markdown implementation plan with concise ordered steps.",
+  "Plan Mode is active. Nothing may change in this workspace: file writes/edits are blocked, and you must not change code, config, or dependencies in any other way.",
+  "1. Inspect the codebase with read-only tools and with the terminal. Terminal commands are allowed for investigation only: `git status`/`diff`/`log`/`show`, `ls`, `rg`/`grep`, `find`, `cat`, `jq`, package manifests, type or test listing. Never run anything that writes files, installs packages, changes git state, or starts long-running servers (no `rm`, `mv`, `cp`, `> file`, `sed -i`, `git add`/`commit`/`checkout`/`stash`, `git push`, `npm/pnpm install`, `curl -o`, dev servers).",
+  "2. Write a clear, concrete Markdown implementation plan with concise ordered steps, covering context, approach, files to change, existing code to reuse, and how to verify.",
   "3. Call `plan_submit({ title, markdown, steps })` as your final tool call (do not batch other tool calls with it); execution pauses immediately for user review.",
   "4. If the user requests changes, revise the plan and call `plan_submit` again. Do not edit code until the plan is approved and Plan Mode exits.",
 ].join("\n");

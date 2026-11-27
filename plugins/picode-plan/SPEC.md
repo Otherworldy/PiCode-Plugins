@@ -10,7 +10,7 @@
    - Declares `piExtensions: ["extensions/plan.ts"]` and localized `toolLabels` for `plan_submit` and `plan_progress`.
    - Declares 6 `schemaVersion: 1` contributions:
      - `plan-mode` (`kind: "mode"`, `modeId: "plan"`, `exclusive: true`, `exclusiveGroup: "session-mode"`, `slashCommand: "plan"`).
-     - `plan-readonly` (`kind: "toolPolicy"`, `whenMode: "plan"`, `readOnly: true`, `denyShell: true`, `tools: ["plan_submit", "plan_progress"]`).
+     - `plan-readonly` (`kind: "toolPolicy"`, `whenMode: "plan"`, `readOnly: true`, `allowShell: true`, `denyShell: false`, `tools: ["plan_submit", "plan_progress"]`): file writes stay blocked while the terminal stays available for read-only investigation, matching how Plannotator's planning phase scopes restrictions to writes only. The system prompt forbids destructive commands; `codemode`, `node_repl`, and subagents remain blocked by the host because `allowShell` never widens nested entries.
      - `plan-review` (`kind: "ui"`, `slot: "workspace.sidePane.tab"`, `scope: "session"`, `surfaceId: "plan-review"`, `renderer: "page"`, `page.entry: "ui/index.html"`, `capabilities: []`, write gesture actions `approve`, `requestChanges`, `dismiss`).
      - `plan-review-trigger` (`kind: "ui"`, `slot: "session.composer.toolbar"`, `scope: "session"`, `surfaceId: "plan-review"`, `targetSurfaceId: "plan-review"`, `renderer: "native"`).
      - `plan-progress` (`kind: "ui"`, `slot: "session.capsule.section"`, `scope: "session"`, `surfaceId: "plan-progress"`, `renderer: "native"`, uses `collapsible(variant:"section")` + `stepGlyph` + `text(strikethrough)`).

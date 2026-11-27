@@ -1,6 +1,6 @@
 {
   "name": "picode-plan",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Read-only Plan Mode with interactive Markdown plan review, annotations, and session progress tracking via Pi Extension + PiCode native GUI.",
   "license": "MIT",
   "type": "module",
