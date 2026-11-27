@@ -11,7 +11,7 @@
   "plugins": [
     {
       "name": "picode-plan",
-      "version": "0.1.0",
+      "version": "0.3.0",
       "displayName": "Plan Mode",
       "displayName_i18n": {
         "en-US": "Plan Mode",
@@ -38,13 +38,13 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-plan-v0.1.0/picode-plan-0.1.0.zip",
-        "sha256": "a2833487899cc875c860ff4ee98a8e42ad267be5fe35d8fe5574c50d855e5cc2"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-plan-v0.3.0/picode-plan-0.3.0.zip",
+        "sha256": "a19287b5d08895363ee3c7dd7aecfc052d45327abc0f6daf6b97def8100aeab6"
       }
     },
     {
       "name": "picode-ui-design",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "displayName": "UI Design",
       "displayName_i18n": {
         "en-US": "UI Design",
@@ -73,13 +73,13 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ui-design-v0.1.0/picode-ui-design-0.1.0.zip",
-        "sha256": "058cd890b8763a34f0fc339b4b6ab5b38780010a715369a1978a0939dfa5c9c6"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ui-design-v0.2.0/picode-ui-design-0.2.0.zip",
+        "sha256": "c8d238e496281902a53e402e0be8bb22e112b517bc0efbce7e76ac7c78720c3a"
       }
     },
     {
       "name": "picode-memory",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "displayName": "Workspace Memory",
       "displayName_i18n": {
         "en-US": "Workspace Memory",
@@ -106,8 +106,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-memory-v0.1.0/picode-memory-0.1.0.zip",
-        "sha256": "91feac1353ebf07b4779c62791debad05fe4c12a31f8ddd0bf4c5279b01f6e91"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-memory-v0.2.0/picode-memory-0.2.0.zip",
+        "sha256": "b12c3332e42bc5956a66d476a55169b00c42cb9a9085ab5570e9ab189dcadec2"
       }
     },
     {
