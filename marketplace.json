@@ -180,7 +180,7 @@
     },
     {
       "name": "picode-orchestrator",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "displayName": "Orchestrator",
       "displayName_i18n": {
         "en-US": "Orchestrator",
@@ -206,8 +206,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-orchestrator-v0.1.0/picode-orchestrator-0.1.0.zip",
-        "sha256": "438f2584d6262346a0d6d8b46ed8113310fb22bc7ee789ed3ce81c9b41a3a27f"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-orchestrator-v0.1.1/picode-orchestrator-0.1.1.zip",
+        "sha256": "f909137ef8fcc1a5947658b6837d38804f0eda6d45c3fe53e9a07d3c5d7f8459"
       }
     }
   ]

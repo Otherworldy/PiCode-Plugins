@@ -61,11 +61,19 @@ export default function orchestrator(pi) {
   // Hosts without the tool loadout API keep the session's own tool set untouched.
   const loadoutAvailable = () => typeof pi.getActiveTools === "function" && typeof pi.setActiveTools === "function";
 
+  const handoffForPhase = () => {
+    if (inPlanMode()) return undefined;
+    if (workflow.phase === "execute") return TO_PLANNER;
+    if (workflow.phase === "plan" || workflow.phase === "review") return TO_EXECUTOR;
+  };
+
   function setStageTools() {
     if (!baseline || !loadoutAvailable()) return;
     const current = pi.getActiveTools();
     for (const name of current) if (!HANDOFFS.has(name)) baseline.add(name);
-    const next = [...baseline, TO_EXECUTOR, TO_PLANNER];
+    const next = [...baseline];
+    const handoff = handoffForPhase();
+    if (handoff) next.push(handoff);
     if (current.length !== next.length || current.some((name) => !next.includes(name))) pi.setActiveTools(next);
   }
 
@@ -141,9 +149,7 @@ export default function orchestrator(pi) {
   });
   pi.on("tool_call", (event, ctx) => {
     if (HANDOFFS.has(event.toolName)) {
-      const executor = workflow.phase === "execute" && event.toolName === TO_PLANNER;
-      const planner = (workflow.phase === "plan" || workflow.phase === "review") && event.toolName === TO_EXECUTOR;
-      if (!isOrchestratorModel(ctx.model) || inPlanMode() || (!executor && !planner) || event.parentToolCallId) {
+      if (!isOrchestratorModel(ctx.model) || event.toolName !== handoffForPhase() || event.parentToolCallId) {
         return { block: true, reason: "当前阶段不能调用此交接工具。", terminate: workflow.phase === "blocked" };
       }
       return;

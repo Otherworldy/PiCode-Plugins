@@ -1,6 +1,6 @@
 {
   "name": "picode-orchestrator",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "Orchestrator",
   "displayNameI18n": {
     "zh-CN": "模型编排",

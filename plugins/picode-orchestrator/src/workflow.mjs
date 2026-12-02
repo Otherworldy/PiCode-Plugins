@@ -131,7 +131,7 @@ export function createWorkflow({ maxHandoffs = 6, maxConsecutiveFailures = 2 } =
       consecutiveFailures = hasTools && failedTools > 0 ? consecutiveFailures + 1 : 0;
       if (consecutiveFailures >= maxConsecutiveFailures) {
         if (phase === 'execute') {
-          return nextTurn('Planner: Inspect the repeated tool failures and revise the plan.', false, 'plan', 'tool-failures');
+          return nextTurn('Planner: Control has already returned to you after repeated Executor tool failures. Inspect the failures and revise the plan, then use handoff_to_executor to resume implementation.', false, 'plan', 'tool-failures');
         }
         move('blocked', 'tool-failures');
         return { continue: false };

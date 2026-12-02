@@ -37,6 +37,33 @@ try {
       transcript.push({ modelId, users, tools: tools.map((tool) => tool.name) });
       if (transcript.length === 1) {
         yield { type: "tool_call", id: "plan", name: "handoff_to_executor", arguments: { goal: key, plan: "Implement fixture change", verification: "Run the fixture test", escalateWhen: "Fixture fails", requireReview: true } };
+      } else if (key === "task-verification-failed" && transcript.length <= 3) {
+        yield { type: "tool_call", id: `failed-${transcript.length}`, name: "read", arguments: { path: "missing-verification-fixture.txt" } };
+      } else if (key === "task-verification-failed" && transcript.length === 4) {
+        const recovery = messages.find(({ content }) => JSON.stringify(content)?.includes("Control has already returned to you"));
+        assert.match(JSON.stringify(recovery?.content) ?? "", /handoff_to_executor/);
+        yield { type: "tool_call", id: "wrong-direction", name: "handoff_to_planner", arguments: {
+          reason: "verification_failed", summary: "Already back with Planner", changedFiles: [],
+        } };
+      } else if (key === "task-verification-failed" && transcript.length === 5) {
+        assert.ok(messages.some(({ role, toolCallId, isError }) => role === "toolResult" && toolCallId === "wrong-direction" && isError));
+        yield { type: "tool_call", id: "replan", name: "handoff_to_executor", arguments: {
+          goal: key, plan: "Recheck the verification assumptions", verification: "Confirm the fixture counts", escalateWhen: "Counts differ", requireReview: true,
+        } };
+      } else if (key === "task-verification-failed" && transcript.length === 6) {
+        yield { type: "tool_call", id: "verification-failed", name: "handoff_to_planner", arguments: {
+          reason: "verification_failed", changedFiles: ["portal/index.html"],
+          summary: "The grid renders four people per box.", blockers: ["The test expects every person to appear as a chip."],
+        } };
+      } else if (key === "task-verification-failed" && transcript.length === 7) {
+        assert.ok(messages.some(({ role, toolCallId, isError, content }) => role === "toolResult" &&
+          toolCallId === "verification-failed" && !isError && JSON.stringify(content)?.includes("交接已登记")));
+        assert.ok(messages.some(({ content }) => JSON.stringify(content)?.includes("Reason: verification_failed")));
+        yield { type: "tool_call", id: "recheck", name: "handoff_to_executor", arguments: {
+          goal: key, plan: "Check that the remaining count appears as +N", verification: "Read fixture.txt", escalateWhen: "Count differs", requireReview: true,
+        } };
+      } else if (key === "task-verification-failed" && transcript.length === 8) {
+        yield { type: "tool_call", id: "verified", name: "handoff_to_planner", arguments: { reason: "completed", summary: "Fixture tests passed", changedFiles: [] } };
       } else if (key === "task-long-execution" && transcript.length <= 31) {
         yield { type: "tool_call", id: `step-${transcript.length}`, name: "read", arguments: { path: "fixture.txt" } };
       } else if (transcript.length === (key === "task-long-execution" ? 32 : 2)) {
@@ -93,9 +120,13 @@ try {
     assert.deepEqual(requests.map((request) => request.modelId), [planner.modelId, "executor", id === "b" ? planner.modelId : "review"]);
     assert.ok(requests.every((request) => request.users.includes(text)));
     assert.ok(requests[0].tools.includes("handoff_to_executor"));
+    assert.ok(!requests[0].tools.includes("handoff_to_planner"));
     assert.ok(requests[0].tools.includes("write"));
     assert.ok(requests[1].tools.includes("handoff_to_planner"));
+    assert.ok(!requests[1].tools.includes("handoff_to_executor"));
     assert.ok(requests[1].tools.includes("write"));
+    assert.ok(requests[2].tools.includes("handoff_to_executor"));
+    assert.ok(!requests[2].tools.includes("handoff_to_planner"));
     assert.ok(requests[2].tools.includes("write"));
     const ordinaryTools = requests.map(({ tools }) => tools.filter((name) => !name.startsWith("handoff_to_")));
     assert.deepEqual(ordinaryTools[1], ordinaryTools[0]);
@@ -148,12 +179,21 @@ try {
   assert.equal(last?.role, "assistant");
   assert.equal(last.preview, "Verified the fixture.");
 
+  await send("task-verification-failed", selected);
+  const recovery = transcripts.get("task-verification-failed");
+  const directions = ["executor", "planner", "planner", "executor", "executor", "planner", "executor", "planner", "executor"];
+  assert.deepEqual(recovery.map(({ tools }) => tools.filter((name) => name.startsWith("handoff_to_"))),
+    directions.map((target) => [`handoff_to_${target}`]));
+  const recoveryLeaf = session.readSessionTree().find(({ leaf }) => leaf);
+  assert.equal(recoveryLeaf?.role, "assistant");
+  assert.equal(recoveryLeaf.preview, "Verified the fixture.");
+
   await session.setModel(oneModel.providerId, oneModel.modelId);
   await send("task-normal-model", oneModel);
   const normalTools = transcripts.get("task-normal-model").at(-1).tools;
   assert.ok(!normalTools.includes("handoff_to_executor"));
   assert.ok(!normalTools.includes("handoff_to_planner"));
-  console.log("PASS: 30 tool batches followed by review, unrestricted stage tools, no handoff tools in normal mode, and send after rewind");
+  console.log("PASS: phase-specific handoff tools, repeated failure recovery, 30 tool batches followed by review, unrestricted stage tools, normal mode, and rewind");
 } finally {
   await Promise.all(sessions.map((session) => session.dispose()));
   hub.dispose();
