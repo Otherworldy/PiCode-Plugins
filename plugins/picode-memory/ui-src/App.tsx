@@ -14,6 +14,15 @@ import {
 import { connectMemoryBridge, type JobSnapshot } from "./bridge.js";
 import { ConsolidatePanel, type ConsolidationPreview } from "./ConsolidatePanel.js";
 import { categoryLabel, resolveLocale, t, type Locale } from "./i18n.js";
+import {
+  BADGE,
+  BTN_DESTRUCTIVE,
+  BTN_GHOST_ICON,
+  BTN_GHOST_SM,
+  BTN_OUTLINE,
+  BTN_PRIMARY,
+  INPUT,
+} from "./ui.js";
 
 interface MemoryItem {
   fileName: string;
@@ -308,14 +317,12 @@ export function App() {
   const isRunningJob = job?.status === "running";
 
   return (
-    <div className="flex h-full flex-col bg-[var(--bg)] text-[var(--fg)]">
-      {/* Top Toolbar */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <h1 className="truncate text-sm font-semibold">{t(locale, "title")}</h1>
-          <span className="rounded bg-[var(--surface)] px-1.5 py-0.5 text-xs text-[var(--fg-subtle)]">
-            {items.length}
-          </span>
+    <div className="flex h-full flex-col bg-background text-foreground">
+      {/* Top toolbar */}
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h1 className="truncate text-ui-base font-semibold">{t(locale, "title")}</h1>
+          <span className="text-ui-sm text-foreground-subtlest">{items.length}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {isRunningJob ? (
@@ -323,9 +330,9 @@ export function App() {
               type="button"
               onClick={() => job && void bridge.cancelJob(job.jobId)}
               data-testid="memory-consolidate-cancel"
-              className="inline-flex items-center gap-1 rounded border border-[var(--warning)] px-2 py-1 text-xs text-[var(--warning)]"
+              className={BTN_OUTLINE}
             >
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="animate-spin" />
               {t(locale, "cancel")}
             </button>
           ) : (
@@ -334,9 +341,9 @@ export function App() {
               disabled={remoteUnsupported}
               onClick={() => void handleStartConsolidate()}
               data-testid="memory-consolidate-btn"
-              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-[var(--surface-hover)] disabled:opacity-50"
+              className={BTN_OUTLINE}
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles />
               {t(locale, "consolidate")}
             </button>
           )}
@@ -352,9 +359,9 @@ export function App() {
               });
             }}
             data-testid="memory-new-btn"
-            className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-1 text-xs font-medium text-[var(--accent-fg)] disabled:opacity-50"
+            className={BTN_PRIMARY}
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus />
             {t(locale, "newMemory")}
           </button>
           <button
@@ -362,18 +369,18 @@ export function App() {
             aria-label={t(locale, "settings")}
             onClick={() => setSettingsOpen((v) => !v)}
             data-testid="memory-settings-toggle"
-            className={`rounded border p-1 ${settingsOpen ? "bg-[var(--surface-hover)]" : ""}`}
+            className={`${BTN_GHOST_ICON} ${settingsOpen ? "bg-hover" : ""}`}
           >
-            <Settings2 className="h-3.5 w-3.5" />
+            <Settings2 />
           </button>
           <button
             type="button"
             aria-label={t(locale, "refresh")}
             onClick={() => void refreshData()}
             data-testid="memory-refresh-btn"
-            className="rounded border p-1 hover:bg-[var(--surface-hover)]"
+            className={BTN_GHOST_ICON}
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <RefreshCw className={loading ? "animate-spin" : ""} />
           </button>
         </div>
       </header>
@@ -383,7 +390,7 @@ export function App() {
         <div
           role="status"
           data-testid="memory-remote-unsupported"
-          className="mx-3 mt-2 rounded border bg-[var(--surface)] px-3 py-2 text-xs text-[var(--fg-subtle)]"
+          className="mx-4 mt-3 rounded-lg border border-card-border bg-card px-3 py-2 text-ui-base text-foreground-subtle"
         >
           {t(locale, "remoteUnsupported")}
         </div>
@@ -392,25 +399,31 @@ export function App() {
         <div
           role="alert"
           data-testid="memory-banner-error"
-          className="mx-3 mt-2 flex items-center justify-between gap-2 rounded border border-[var(--danger)] px-3 py-1.5 text-xs text-[var(--danger)]"
+          className="mx-4 mt-3 flex items-start justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-ui-base text-destructive"
         >
           <span className="min-w-0 break-words">{bannerError}</span>
-          <button type="button" onClick={() => setBannerError(null)}>
-            <X className="h-3.5 w-3.5" />
+          <button
+            type="button"
+            aria-label={t(locale, "cancel")}
+            onClick={() => setBannerError(null)}
+            className="-mr-1 inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-destructive transition-colors hover:bg-destructive/10"
+          >
+            <X className="size-3.5" />
           </button>
         </div>
       ) : null}
 
-      {/* Layered Config Drawer */}
+      {/* Layered config */}
       {settingsOpen ? (
         <section
-          className="mx-3 mt-2 space-y-2 rounded-lg border bg-[var(--surface)] p-3 text-xs"
+          className="mx-4 mt-3 space-y-3 rounded-xl border border-card-border bg-card p-4"
           data-testid="memory-settings-panel"
         >
           <div className="flex items-center justify-between gap-2">
-            <label className="flex items-center gap-2 font-medium">
+            <label className="flex items-center gap-2 text-ui-base text-foreground">
               <input
                 type="checkbox"
+                className="size-3.5 accent-primary"
                 checked={config.values.enabled === true}
                 disabled={remoteUnsupported}
                 onChange={(e) => void updateConfigField({ set: { enabled: e.target.checked } })}
@@ -418,15 +431,13 @@ export function App() {
               />
               {t(locale, "settingEnabled")}
             </label>
-            <div className="flex items-center gap-1.5">
-              <span className="rounded border px-1.5 py-0.5 text-[11px] text-[var(--fg-subtle)]">
-                {sourceBadgeLabel("enabled")}
-              </span>
+            <div className="flex items-center gap-2">
+              <span className={BADGE}>{sourceBadgeLabel("enabled")}</span>
               {config.sources.enabled === "workspace" ? (
                 <button
                   type="button"
                   onClick={() => void updateConfigField({ clear: ["enabled"] })}
-                  className="text-[11px] text-[var(--accent)] hover:underline"
+                  className="text-ui-base text-primary underline-offset-4 hover:underline"
                 >
                   {t(locale, "resetWorkspaceOverride")}
                 </button>
@@ -435,9 +446,10 @@ export function App() {
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <label className="flex items-center gap-2">
+            <label className="flex items-center gap-2 text-ui-base text-foreground">
               <input
                 type="checkbox"
+                className="size-3.5 accent-primary"
                 checked={config.values.autoExtract !== false}
                 disabled={remoteUnsupported}
                 onChange={(e) => void updateConfigField({ set: { autoExtract: e.target.checked } })}
@@ -445,23 +457,21 @@ export function App() {
               />
               {t(locale, "settingAutoExtract")}
             </label>
-            <span className="rounded border px-1.5 py-0.5 text-[11px] text-[var(--fg-subtle)]">
-              {sourceBadgeLabel("autoExtract")}
-            </span>
+            <span className={BADGE}>{sourceBadgeLabel("autoExtract")}</span>
           </div>
 
-          <div className="grid gap-2 sm:grid-cols-2">
-            <label className="block space-y-1">
-              <span className="flex items-center justify-between text-[11px] text-[var(--fg-subtle)]">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block space-y-1.5">
+              <span className="flex items-center justify-between gap-2 text-ui-sm text-foreground-subtle">
                 <span>{t(locale, "settingModel")}</span>
-                <span>{sourceBadgeLabel("extractModel")}</span>
+                <span className="text-foreground-subtlest">{sourceBadgeLabel("extractModel")}</span>
               </span>
               <select
                 value={config.values.extractModel ?? ""}
                 disabled={remoteUnsupported}
                 onChange={(e) => void updateConfigField({ set: { extractModel: e.target.value } })}
                 data-testid="memory-config-model"
-                className="w-full rounded border bg-[var(--bg)] px-2 py-1 text-xs"
+                className={`${INPUT} h-7 px-2 text-ui-base`}
               >
                 <option value="">{t(locale, "followSessionModel")}</option>
                 {config.values.extractModel &&
@@ -479,17 +489,17 @@ export function App() {
               </select>
             </label>
 
-            <label className="block space-y-1">
-              <span className="flex items-center justify-between text-[11px] text-[var(--fg-subtle)]">
+            <label className="block space-y-1.5">
+              <span className="flex items-center justify-between gap-2 text-ui-sm text-foreground-subtle">
                 <span>{t(locale, "settingExpiry")}</span>
-                <span>{sourceBadgeLabel("expiryDays")}</span>
+                <span className="text-foreground-subtlest">{sourceBadgeLabel("expiryDays")}</span>
               </span>
               <select
                 value={String(config.values.expiryDays ?? 90)}
                 disabled={remoteUnsupported}
                 onChange={(e) => void updateConfigField({ set: { expiryDays: Number(e.target.value) } })}
                 data-testid="memory-config-expiry"
-                className="w-full rounded border bg-[var(--bg)] px-2 py-1 text-xs"
+                className={`${INPUT} h-7 px-2 text-ui-base`}
               >
                 {EXPIRY_OPTIONS.map((days) => (
                   <option key={days} value={days}>
@@ -499,11 +509,11 @@ export function App() {
               </select>
             </label>
           </div>
-          <p className="text-[11px] text-[var(--fg-muted)]">{t(locale, "sessionTip")}</p>
+          <p className="text-ui-sm text-foreground-subtlest">{t(locale, "sessionTip")}</p>
         </section>
       ) : null}
 
-      {/* Consolidation Preview */}
+      {/* Consolidation preview */}
       {preview ? (
         <ConsolidatePanel
           locale={locale}
@@ -518,17 +528,17 @@ export function App() {
         />
       ) : null}
 
-      {/* Main Content Area: Editor / Detail / List */}
+      {/* Editor / detail / list */}
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {editing ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="memory-editor">
+          <div className="flex min-h-0 flex-1 flex-col gap-3 p-4" data-testid="memory-editor">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setEditing(null)}
-                className="inline-flex items-center gap-1 text-xs text-[var(--fg-subtle)] hover:text-[var(--fg)]"
+                className={BTN_GHOST_SM}
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
+                <ArrowLeft className="size-3.5" />
                 {t(locale, "back")}
               </button>
               <button
@@ -536,18 +546,21 @@ export function App() {
                 disabled={saving}
                 onClick={() => void handleSaveMemory()}
                 data-testid="memory-editor-save"
-                className="rounded bg-[var(--accent)] px-3 py-1 text-xs font-medium text-[var(--accent-fg)] disabled:opacity-60"
+                className={BTN_PRIMARY}
               >
                 {saving ? t(locale, "saving") : t(locale, "save")}
               </button>
             </div>
             {editorError ? (
-              <div role="alert" className="rounded border border-[var(--danger)] px-2.5 py-1 text-xs text-[var(--danger)]">
+              <div
+                role="alert"
+                className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-ui-base text-destructive"
+              >
                 {editorError}
               </div>
             ) : null}
-            <label className="block space-y-1">
-              <span className="text-[11px] text-[var(--fg-subtle)]">{t(locale, "fileNameLabel")}</span>
+            <label className="block space-y-1.5">
+              <span className="text-ui-sm text-foreground-subtle">{t(locale, "fileNameLabel")}</span>
               <input
                 type="text"
                 value={editing.fileName}
@@ -555,21 +568,24 @@ export function App() {
                 placeholder={t(locale, "fileNamePlaceholder")}
                 onChange={(e) => setEditing({ ...editing, fileName: e.target.value })}
                 data-testid="memory-editor-filename"
-                className="w-full rounded border bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs disabled:opacity-60"
+                className={`${INPUT} h-7 px-2 font-mono text-ui-base`}
               />
             </label>
-            <label className="flex min-h-0 flex-1 flex-col gap-1">
-              <span className="text-[11px] text-[var(--fg-subtle)]">{t(locale, "contentLabel")}</span>
+            <label className="flex min-h-0 flex-1 flex-col gap-1.5">
+              <span className="text-ui-sm text-foreground-subtle">{t(locale, "contentLabel")}</span>
               <textarea
                 value={editing.content}
                 onChange={(e) => setEditing({ ...editing, content: e.target.value })}
                 data-testid="memory-editor-content"
-                className="min-h-0 flex-1 resize-none rounded border bg-[var(--surface)] p-2.5 font-mono text-xs"
+                className="min-h-0 flex-1 resize-none rounded-lg border border-input-border bg-input p-3 font-mono text-ui-base leading-relaxed text-foreground outline-none transition-colors hover:border-input-border-hover focus-visible:border-input-border-focused"
               />
             </label>
           </div>
         ) : activeItem ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3" data-testid="memory-detail">
+          <div
+            className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4"
+            data-testid="memory-detail"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
@@ -577,9 +593,9 @@ export function App() {
                   setSelectedFile(null);
                   setConfirmDeleteFile(null);
                 }}
-                className="inline-flex items-center gap-1 text-xs text-[var(--fg-subtle)] hover:text-[var(--fg)]"
+                className={BTN_GHOST_SM}
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
+                <ArrowLeft className="size-3.5" />
                 {t(locale, "back")}
               </button>
               <div className="flex items-center gap-1.5">
@@ -596,9 +612,9 @@ export function App() {
                     });
                   }}
                   data-testid="memory-detail-edit"
-                  className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-[var(--surface-hover)]"
+                  className={BTN_OUTLINE}
                 >
-                  <Edit3 className="h-3.5 w-3.5" />
+                  <Edit3 />
                   {t(locale, "edit")}
                 </button>
                 {confirmDeleteFile === activeItem.fileName ? (
@@ -606,7 +622,7 @@ export function App() {
                     type="button"
                     onClick={() => void handleDeleteMemory(activeItem)}
                     data-testid="memory-detail-delete-confirm"
-                    className="rounded bg-[var(--danger)] px-2 py-1 text-xs font-medium text-white"
+                    className={BTN_DESTRUCTIVE}
                   >
                     {t(locale, "confirmDelete")}
                   </button>
@@ -616,44 +632,46 @@ export function App() {
                     disabled={remoteUnsupported}
                     onClick={() => setConfirmDeleteFile(activeItem.fileName)}
                     data-testid="memory-detail-delete"
-                    className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs text-[var(--danger)] hover:bg-[var(--surface-hover)]"
+                    className={`${BTN_OUTLINE} border-destructive/40 text-destructive hover:bg-destructive/10`}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 />
                     {t(locale, "delete")}
                   </button>
                 )}
               </div>
             </div>
-            <div className="space-y-1 rounded border bg-[var(--surface)] p-2.5">
+            <div className="space-y-2 rounded-xl border border-border bg-surface p-3">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-semibold">{activeItem.frontmatter.name || activeItem.fileName}</span>
-                <span className="rounded border px-1.5 py-0.5 text-[11px]">{categoryLabel(locale, activeItem.frontmatter.category)}</span>
-                <span className="rounded border px-1.5 py-0.5 font-mono text-[11px]">{activeItem.frontmatter.type}</span>
+                <span className="text-ui-base font-semibold">
+                  {activeItem.frontmatter.name || activeItem.fileName}
+                </span>
+                <span className={BADGE}>{categoryLabel(locale, activeItem.frontmatter.category)}</span>
+                <span className={`${BADGE} font-mono`}>{activeItem.frontmatter.type}</span>
                 {activeItem.frontmatter.confirmed ? (
-                  <span className="rounded border border-[var(--success)] px-1.5 py-0.5 text-[11px] text-[var(--success)]">
+                  <span className={`${BADGE} border-success/40 bg-success/10 text-success`}>
                     {t(locale, "badgeConfirmed")}
                   </span>
                 ) : null}
               </div>
-              <div className="font-mono text-[11px] text-[var(--fg-muted)]">{activeItem.fileName}</div>
+              <div className="font-mono text-ui-sm text-foreground-subtlest">{activeItem.fileName}</div>
             </div>
-            <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap rounded border bg-[var(--surface)] p-3 font-mono text-xs">
+            <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap rounded-xl border border-border bg-card p-3 font-mono text-ui-base leading-relaxed">
               {activeItem.content}
             </pre>
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col">
-            {/* Search & Category Pills */}
-            <div className="shrink-0 space-y-2 border-b px-3 py-2">
+            {/* Search & category filters */}
+            <div className="shrink-0 space-y-2 border-b border-border px-4 py-3">
               <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--fg-muted)]" />
+                <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-foreground-subtlest" />
                 <input
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={t(locale, "searchPlaceholder")}
                   data-testid="memory-search-input"
-                  className="w-full rounded border bg-[var(--surface)] py-1.5 pl-8 pr-2.5 text-xs"
+                  className={`${INPUT} h-7 pl-7 pr-2 text-ui-base`}
                 />
               </div>
               <div className="flex flex-wrap gap-1">
@@ -663,10 +681,10 @@ export function App() {
                     type="button"
                     onClick={() => setCategory(cat)}
                     data-testid={`memory-cat-${cat}`}
-                    className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                    className={`inline-flex h-6 items-center rounded-full border px-2 text-ui-sm transition-colors ${
                       category === cat
-                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                        : "bg-[var(--surface)] text-[var(--fg-subtle)] hover:bg-[var(--surface-hover)]"
+                        ? "border-border bg-selected text-foreground"
+                        : "border-transparent text-foreground-subtle hover:bg-hover hover:text-foreground"
                     }`}
                   >
                     {cat === "all" ? t(locale, "allCategories") : categoryLabel(locale, cat)}
@@ -675,50 +693,48 @@ export function App() {
               </div>
             </div>
 
-            {/* Items List */}
-            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {/* Memory list */}
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
               {filteredItems.length === 0 ? (
-                <div className="rounded-lg border border-dashed p-6 text-center" data-testid="memory-empty">
-                  <div className="font-medium">{t(locale, "emptyTitle")}</div>
-                  <p className="mt-1 text-xs text-[var(--fg-subtle)]">{t(locale, "emptyHint")}</p>
+                <div className="px-3 py-6 text-center" data-testid="memory-empty">
+                  <div className="text-ui-base font-medium">{t(locale, "emptyTitle")}</div>
+                  <p className="mt-1 text-ui-sm text-foreground-subtle">{t(locale, "emptyHint")}</p>
                 </div>
               ) : (
-                <ul className="space-y-2" data-testid="memory-list">
+                <ul className="space-y-0.5" data-testid="memory-list">
                   {filteredItems.map((item) => (
                     <li key={item.fileName}>
                       <button
                         type="button"
                         onClick={() => setSelectedFile(item.fileName)}
                         data-testid={`memory-item-${item.fileName}`}
-                        className="w-full rounded-lg border bg-[var(--surface)] p-2.5 text-left hover:bg-[var(--surface-hover)]"
+                        className="flex w-full min-w-0 flex-col gap-1 rounded-lg px-3 py-2 text-left transition-colors hover:bg-surface-hover"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-medium">
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <span className="truncate text-ui-base font-medium">
                             {item.frontmatter.name || item.fileName}
                           </span>
                           <div className="flex shrink-0 items-center gap-1">
                             {item.expiry.expired ? (
-                              <span className="rounded border border-[var(--danger)] px-1.5 py-0.5 text-[11px] text-[var(--danger)]">
+                              <span className={`${BADGE} border-destructive/40 bg-destructive/10 text-destructive`}>
                                 {t(locale, "badgeExpired")}
                               </span>
                             ) : item.expiry.daysIdle ? (
-                              <span className="rounded border px-1.5 py-0.5 text-[11px] text-[var(--fg-muted)]">
+                              <span className={BADGE}>
                                 {t(locale, "badgeIdle", { days: item.expiry.daysIdle })}
                               </span>
                             ) : null}
-                            <span className="rounded border px-1.5 py-0.5 text-[11px] text-[var(--fg-subtle)]">
-                              {categoryLabel(locale, item.frontmatter.category)}
-                            </span>
+                            <span className={BADGE}>{categoryLabel(locale, item.frontmatter.category)}</span>
                           </div>
                         </div>
                         {item.frontmatter.description ? (
-                          <p className="mt-1 line-clamp-2 text-xs text-[var(--fg-subtle)]">
+                          <p className="line-clamp-2 text-ui-sm text-foreground-subtle">
                             {item.frontmatter.description}
                           </p>
                         ) : null}
-                        <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
-                          <span className="font-mono">{item.fileName}</span>
-                          <span>
+                        <div className="flex items-center justify-between gap-2 text-ui-sm text-foreground-subtlest">
+                          <span className="truncate font-mono">{item.fileName}</span>
+                          <span className="shrink-0">
                             {t(locale, "updatedAt", {
                               date: item.frontmatter.lastConfirmed ?? new Date(item.mtimeMs).toISOString().slice(0, 10),
                             })}

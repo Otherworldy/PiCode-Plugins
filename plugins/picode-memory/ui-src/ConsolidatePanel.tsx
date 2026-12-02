@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Check, ChevronDown, ChevronRight, X } from "lucide-react";
 import { t, type Locale } from "./i18n.js";
+import { BADGE, BTN_OUTLINE, BTN_PRIMARY } from "./ui.js";
 
 export interface ConsolidationChange {
   kind: "add" | "update" | "delete";
@@ -52,13 +53,15 @@ export function ConsolidatePanel({
 
   return (
     <section
-      className="mx-3 mt-2 rounded-lg border bg-[var(--surface)] p-3"
+      className="mx-4 mt-3 rounded-xl border border-card-border bg-card p-4"
       data-testid="memory-consolidate-preview"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-medium text-[var(--fg)]">{t(locale, "previewTitle")}</span>
-          <span className="text-xs text-[var(--fg-subtle)]">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <span className="text-ui-base font-semibold text-foreground">
+            {t(locale, "previewTitle")}
+          </span>
+          <span className="text-ui-sm text-foreground-subtle">
             {t(locale, "previewSummary", {
               add: preview.summary.additions,
               update: preview.summary.updates,
@@ -66,15 +69,15 @@ export function ConsolidatePanel({
             })}
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             disabled={applying}
             onClick={onDiscard}
             data-testid="memory-consolidate-discard"
-            className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs text-[var(--fg-subtle)] hover:bg-[var(--surface-hover)]"
+            className={BTN_OUTLINE}
           >
-            <X className="h-3.5 w-3.5" />
+            <X />
             {t(locale, "discard")}
           </button>
           {hasChanges && !conflictMessage ? (
@@ -83,9 +86,9 @@ export function ConsolidatePanel({
               disabled={applying}
               onClick={onConfirm}
               data-testid="memory-consolidate-confirm"
-              className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1 text-xs font-medium text-[var(--accent-fg)] disabled:opacity-60"
+              className={BTN_PRIMARY}
             >
-              <Check className="h-3.5 w-3.5" />
+              <Check />
               {applying ? t(locale, "previewApplying") : t(locale, "previewConfirmApply")}
             </button>
           ) : null}
@@ -96,60 +99,66 @@ export function ConsolidatePanel({
         <div
           role="alert"
           data-testid="memory-consolidate-conflict"
-          className="mt-2 rounded border border-[var(--danger)] px-2.5 py-1.5 text-xs text-[var(--danger)]"
+          className="mt-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-ui-base text-destructive"
         >
           {conflictMessage}
         </div>
       ) : null}
 
       {!hasChanges ? (
-        <p className="mt-2 text-xs text-[var(--fg-subtle)]">{t(locale, "previewEmpty")}</p>
+        <p className="mt-2 text-ui-sm text-foreground-subtle">{t(locale, "previewEmpty")}</p>
       ) : (
-        <ul className="mt-2 max-h-60 space-y-1.5 overflow-y-auto">
+        <ul className="mt-2 max-h-60 space-y-1 overflow-y-auto">
           {preview.changes.map((c) => {
             const isOpen = Boolean(expanded[c.path]);
             const kindTone =
               c.kind === "add"
-                ? "text-[var(--success)]"
+                ? "text-success"
                 : c.kind === "delete"
-                  ? "text-[var(--danger)]"
-                  : "text-[var(--warning)]";
+                  ? "text-destructive"
+                  : "text-warning";
             return (
               <li
                 key={c.path}
-                className="rounded border bg-[var(--bg)] text-xs"
+                className="rounded-lg border border-border bg-background text-ui-base"
                 data-testid={`memory-consolidate-change-${c.fileName}`}
               >
                 <button
                   type="button"
                   onClick={() => setExpanded((prev) => ({ ...prev, [c.path]: !prev[c.path] }))}
-                  className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--surface-hover)]"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-hover"
                 >
-                  <span className="flex min-w-0 items-center gap-2">
-                    {isOpen ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
-                    <span className={`font-mono text-[11px] font-semibold ${kindTone}`}>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    {isOpen ? (
+                      <ChevronDown className="size-3.5 shrink-0 text-foreground-subtle" />
+                    ) : (
+                      <ChevronRight className="size-3.5 shrink-0 text-foreground-subtle" />
+                    )}
+                    <span className={`font-mono text-ui-xs font-semibold ${kindTone}`}>
                       {t(locale, c.kind === "add" ? "kindAdd" : c.kind === "delete" ? "kindDelete" : "kindUpdate")}
                     </span>
-                    <span className="truncate font-mono text-[var(--fg)]">{c.fileName}</span>
+                    <span className="truncate font-mono text-ui-sm text-foreground">{c.fileName}</span>
                   </span>
-                  <span className="shrink-0 rounded border px-1.5 py-0.5 text-[11px] text-[var(--fg-subtle)]">
-                    {reasonLabel(c.reason)}
-                  </span>
+                  <span className={`${BADGE} shrink-0`}>{reasonLabel(c.reason)}</span>
                 </button>
                 {isOpen ? (
-                  <div className="grid gap-2 border-t p-2 sm:grid-cols-2">
+                  <div className="grid gap-2 border-t border-border p-2 sm:grid-cols-2">
                     {c.before ? (
                       <div>
-                        <div className="mb-1 text-[11px] text-[var(--fg-muted)]">{t(locale, "beforeLabel")}</div>
-                        <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-[var(--surface)] p-1.5 font-mono text-[11px]">
+                        <div className="mb-1 text-ui-xs text-foreground-subtlest">
+                          {t(locale, "beforeLabel")}
+                        </div>
+                        <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-md bg-surface p-2 font-mono text-ui-sm leading-relaxed">
                           {c.before}
                         </pre>
                       </div>
                     ) : null}
                     {c.after ? (
                       <div>
-                        <div className="mb-1 text-[11px] text-[var(--fg-muted)]">{t(locale, "afterLabel")}</div>
-                        <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-[var(--surface)] p-1.5 font-mono text-[11px]">
+                        <div className="mb-1 text-ui-xs text-foreground-subtlest">
+                          {t(locale, "afterLabel")}
+                        </div>
+                        <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-md bg-surface p-2 font-mono text-ui-sm leading-relaxed">
                           {c.after}
                         </pre>
                       </div>

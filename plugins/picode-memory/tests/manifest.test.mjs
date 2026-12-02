@@ -79,7 +79,8 @@ describe("picode-memory manifest", () => {
     const capsuleSection = entries.find((e) => e.id === "memory-capsule-section");
     assert.equal(capsuleSection?.slot, "session.capsule.section");
     assert.equal(capsuleSection?.scope, "session");
-    assert.equal(capsuleSection?.actions?.[0]?.id, "extractNow");
+    assert.equal(capsuleSection?.actions, undefined);
+    assert.equal(capsuleSection?.view?.body?.children?.length, 1);
 
     for (const entry of entries) {
       assert.ok(entry.titleI18n?.["en-US"], `${entry.id} missing en-US titleI18n`);

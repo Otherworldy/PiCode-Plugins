@@ -202,7 +202,7 @@ describe("picode-memory Pi extension lifecycle", () => {
     assert.deepEqual(fake.appendedEntries.at(-1)?.data, { lastEntryId: "a2" });
     assert.ok(fake.publishedStates.some((s) => s.state.badge && s.state.badge.startsWith("+")));
 
-    // 4. agent_end respects 3-turn gate & direct-write skip; extractNow gui call runs immediately
+    // 4. agent_end respects 3-turn gate & direct-write skip
     const fakeGated = createFakePi({
       cwd,
       initialConfig: {

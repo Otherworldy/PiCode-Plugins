@@ -1,6 +1,6 @@
 {
   "name": "picode-memory",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Persistent workspace memory across sessions with layered configuration, auto-extraction, and preview-confirmed consolidation via Pi Extension + PiCode native GUI.",
   "license": "MIT",
   "type": "module",

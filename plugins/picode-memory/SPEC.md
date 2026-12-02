@@ -12,5 +12,5 @@
   - 不保留旧全局历史目录惰性迁移。
 - **双模式后端协作**：
   - **工作区 Runner（`runner/index.mjs`）**：无活跃会话时通过受限宿主原语（`workspace.files.read`/`write` 限 `.pi/memory`、`plugin.config.read/write`、`plugin.settings.read/write`、`app.models.read`、`app.models.complete`）服务记忆 CRUD、配置读写与异步 `consolidatePreview` → 显式确认 `consolidateApply`（带 `expectedSha256` / `expectedMissing` 并发校验）。
-  - **会话 Pi 扩展（`extensions/memory.ts`）**：`before_agent_start` 注入 `sections.workspace_memory`（超 200 行/25000 字符截断附 WARNING）；`tool_result` 拦截 `write`/`edit` 并在 `gui.withWorkspaceFileLock` 下即时归一与对账；`agent_end` 按 3 轮 / 10 分钟门禁通过 `gui.completeModel` 静默抽取，并将游标经 `pi.appendEntry("picode-memory-cursor", ...)` 持久化到会话树；支持 `/memory` 与胶囊按钮立即抽取；`session_shutdown` 清理过期条目；写入后调用 `gui.invalidateWorkspace()` 刷新双端面板。
+  - **会话 Pi 扩展（`extensions/memory.ts`）**：`before_agent_start` 注入 `sections.workspace_memory`（超 200 行/25000 字符截断附 WARNING）；`tool_result` 拦截 `write`/`edit` 并在 `gui.withWorkspaceFileLock` 下即时归一与对账；`agent_end` 按 3 轮 / 10 分钟门禁通过 `gui.completeModel` 静默抽取，并将游标经 `pi.appendEntry("picode-memory-cursor", ...)` 持久化到会话树；支持 `/memory` 立即抽取；`session_shutdown` 清理过期条目；写入后调用 `gui.invalidateWorkspace()` 刷新双端面板。
 - **远端工作区边界**：远端 SSH 工作区不支持本地项目记忆，面板展示清晰提示并禁用写操作。

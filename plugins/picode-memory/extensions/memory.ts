@@ -542,9 +542,4 @@ export default function registerMemoryExtension(pi: {
       }
     },
   });
-
-  gui.onCall("extractNow", async () => {
-    if (!latestCtx) return { ok: false, applied: 0 };
-    return runExtraction(latestCtx, { force: true });
-  });
 }

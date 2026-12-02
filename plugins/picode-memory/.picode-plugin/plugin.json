@@ -1,6 +1,6 @@
 {
   "name": "picode-memory",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "displayName": "Project Memory",
   "displayNameI18n": {
     "en-US": "Project Memory",
@@ -311,19 +311,6 @@
         },
         "icon": "logs",
         "capabilities": [],
-        "actions": [
-          {
-            "id": "extractNow",
-            "title": "Extract Now",
-            "titleI18n": {
-              "en-US": "Extract Now",
-              "zh-CN": "立即抽取"
-            },
-            "access": "write",
-            "requires": [],
-            "gesture": true
-          }
-        ],
         "view": {
           "type": "collapsible",
           "variant": "section",
@@ -386,45 +373,6 @@
                     },
                     "size": "base",
                     "clamp": 2
-                  }
-                ]
-              },
-              {
-                "type": "row",
-                "density": "compact",
-                "justify": "between",
-                "align": "center",
-                "gap": "xs",
-                "children": [
-                  {
-                    "type": "button",
-                    "title": {
-                      "$i18n": {
-                        "en-US": "Open Memory",
-                        "zh-CN": "管理记忆"
-                      }
-                    },
-                    "openSurface": {
-                      "surfaceId": "memory-pane"
-                    },
-                    "tone": "ghost",
-                    "size": "xs"
-                  },
-                  {
-                    "type": "button",
-                    "title": {
-                      "$i18n": {
-                        "en-US": "Extract Now",
-                        "zh-CN": "立即抽取"
-                      }
-                    },
-                    "action": "extractNow",
-                    "tone": "ghost",
-                    "size": "xs",
-                    "disabled": {
-                      "$bind": "extracting",
-                      "fallback": false
-                    }
                   }
                 ]
               }
