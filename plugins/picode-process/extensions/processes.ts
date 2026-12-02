@@ -37,6 +37,7 @@ function lastLogLine(text) {
 const PROCESS_ACTIONS = ["start", "list", "output", "stop"];
 const STATUS_FILTERS = ["all", "running", "exited"];
 const FINISH_NOTICE_TYPE = "picode_process_finish";
+const CAPSULE_FINISHED_LIMIT = 5;
 
 const STATUS_I18N: Record<string, { "en-US": string; "zh-CN": string }> = {
   running: { "en-US": "running", "zh-CN": "运行中" },
@@ -57,6 +58,31 @@ function formatDisplaySummary(row) {
   };
 }
 
+/** 胶囊行的状态文字：运行中不显示（已有秒表与停止按钮），终态显示落定原因。 */
+function formatDisplayStatus(row) {
+  if (row.running) return "";
+  const byUser = row.status === "killed" && row.stopOrigin === "user";
+  const labels = byUser
+    ? { "en-US": "stopped by user", "zh-CN": "用户已停止" }
+    : row.stopOrigin === "shutdown"
+      ? { "en-US": "stopped (session closed)", "zh-CN": "已停止（会话关闭）" }
+      : (STATUS_I18N[row.status] ?? { "en-US": row.status, "zh-CN": row.status });
+  return { $i18n: labels };
+}
+
+/** 写进进程日志流的一行终态标记，让侧栏日志按时间顺序看得到停止原因。 */
+function finishLogLine(row) {
+  const elapsed = formatElapsed(row.startedAt, row.endedAt);
+  if (row.status === "killed") {
+    const who = row.stopOrigin === "user" ? "stopped by user" : "stopped";
+    return `[process] ${who} after ${elapsed}`;
+  }
+  const exit =
+    row.exitCode === null || row.exitCode === undefined ? "" : ` exit=${row.exitCode}`;
+  if (row.status === "completed") return `[process] exited after ${elapsed}${exit}`;
+  return `[process] ended (${row.status}) after ${elapsed}${exit}`;
+}
+
 export function createProcessesExtension(options = {}) {
   return function processesExtension(pi) {
     const gui = readGuiHandle(pi);
@@ -74,15 +100,23 @@ export function createProcessesExtension(options = {}) {
         selected: row.id === activeProcessId,
         displayTitle: formatDisplayTitle(row),
         displaySummary: formatDisplaySummary(row),
+        displayStatus: formatDisplayStatus(row),
+        displayElapsed: formatElapsed(row.startedAt, row.endedAt),
       }));
       const runningRows = rows.filter((r) => r.running);
       const runningCount = runningRows.length;
       const finishedCount = rows.length - runningCount;
       const activeRow = rows.find((r) => r.id === activeProcessId) ?? null;
+      // 胶囊只保留运行中的进程和最近几个终态进程，后者用来看到「用户已停止 / 已失败」。
+      const recentFinished = rows
+        .filter((r) => !r.running)
+        .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
+        .slice(0, CAPSULE_FINISHED_LIMIT);
 
       gui.publishState("capsule", {
         runningCount,
         hasRunning: runningCount > 0,
+        hasProcesses: rows.length > 0,
         badge: runningCount > 0 ? String(runningCount) : "",
         summary:
           runningCount > 0
@@ -93,7 +127,7 @@ export function createProcessesExtension(options = {}) {
                 },
               }
             : "",
-        processes: runningRows,
+        processes: [...runningRows, ...recentFinished],
       });
 
       gui.publishState("process-logs", {
@@ -125,10 +159,18 @@ export function createProcessesExtension(options = {}) {
       }
     };
 
-    // 终态回传会话：模型空闲时写入会话记录（下一轮可见），运行中以 steer 立即送达。
+    // 终态回传会话：display:false 只进模型上下文（空闲时留给下一轮，运行中 steer 送达），
+    // 转录里不再出现拟人化的文本段落；用户可见的状态走胶囊行与日志流。
     // 模型自己 process stop 的结果已经在工具返回里，不重复通知。
     function notifyFinished(row) {
       if (!row || row.reason === "shutdown") return;
+      const userFacing = row.reason === "stop" ? row.origin === "user" : true;
+
+      try {
+        gui?.pushStream(row.streamId, `\n${finishLogLine(row)}\n`);
+      } catch {
+        // stream may already be gone (shutdown finalization)
+      }
       if (row.reason === "stop" && row.origin !== "user") return;
 
       const elapsed = formatElapsed(row.startedAt, row.endedAt);
@@ -144,7 +186,7 @@ export function createProcessesExtension(options = {}) {
           row.exitCode ?? "unknown"
         } after ${elapsed}.`;
       }
-      if (row.reason === "stop" || row.status !== "completed") {
+      if (userFacing && (row.reason === "stop" || row.status !== "completed")) {
         let tail = "";
         try {
           tail = lastLogLine(manager.output(row.id, 5)?.text);
@@ -157,7 +199,7 @@ export function createProcessesExtension(options = {}) {
       try {
         pi.sendMessage?.({
           customType: FINISH_NOTICE_TYPE,
-          display: true,
+          display: false,
           content,
           details: { ...row, notice: true },
         });

@@ -195,6 +195,7 @@ export function createProcessManager(options = {}) {
       status: proc.status,
       running,
       stopping: proc.status === "terminating",
+      stopOrigin: proc.stopOrigin ?? null,
       pid: proc.pid ?? null,
       exitCode: proc.exitCode,
       startedAt: proc.startedAt,

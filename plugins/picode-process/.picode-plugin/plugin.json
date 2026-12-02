@@ -1,6 +1,6 @@
 {
   "name": "picode-process",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "displayName": "Background Processes",
   "displayNameI18n": {
     "en-US": "Background Processes",
@@ -105,7 +105,7 @@
           "variant": "section",
           "defaultOpen": true,
           "when": {
-            "$bind": "hasRunning"
+            "$bind": "hasProcesses"
           },
           "header": {
             "type": "row",
@@ -210,7 +210,22 @@
                                 "$bind": "$item.startedAt"
                               },
                               "tone": "subtle",
-                              "size": "base"
+                              "size": "base",
+                              "when": {
+                                "$bind": "$item.running"
+                              }
+                            },
+                            {
+                              "type": "text",
+                              "text": {
+                                "$bind": "$item.displayElapsed",
+                                "fallback": ""
+                              },
+                              "tone": "subtle",
+                              "size": "base",
+                              "when": {
+                                "$bind": "$item.displayStatus"
+                              }
                             },
                             {
                               "type": "text",
@@ -224,6 +239,18 @@
                               "size": "sm",
                               "when": {
                                 "$bind": "$item.stopping"
+                              }
+                            },
+                            {
+                              "type": "text",
+                              "text": {
+                                "$bind": "$item.displayStatus",
+                                "fallback": ""
+                              },
+                              "tone": "subtlest",
+                              "size": "sm",
+                              "when": {
+                                "$bind": "$item.displayStatus"
                               }
                             }
                           ]

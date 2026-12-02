@@ -126,7 +126,7 @@ describe("picode-process tools", () => {
     assert.equal(tool.parameters.properties.status.enum.join(","), "all,running,exited");
   });
 
-  it("labels processes by the model-provided name and reports terminal states to the session", async () => {
+  it("labels processes by name, keeps terminal states out of the transcript, and shows them in capsule and log", async () => {
     const pi = createFakePi();
     pi.gui = createFakeGui();
     createProcessesExtension()(pi);
@@ -148,15 +148,25 @@ describe("picode-process tools", () => {
       assert.equal(namedRow?.displayTitle, "tick-1s");
       assert.match(namedRow?.displaySummary.$i18n["zh-CN"], /^tick-1s \(/);
 
-      // 手动停止：回传会话
+      // 手动停止：进模型上下文但不进转录（display:false），状态落在胶囊与日志流里
       const stopResult = await pi.gui.calls.stop({ id: namedId });
       assert.equal(stopResult.ok, true);
       const userNotice = await waitFor(() =>
         pi.messages.find((entry) => entry.message.details?.id === namedId),
       );
       assert.equal(userNotice.message.customType, "picode_process_finish");
-      assert.equal(userNotice.message.display, true);
+      assert.equal(userNotice.message.display, false);
       assert.match(userNotice.message.content, new RegExp(`${namedId} \\(tick-1s\\) was stopped by the user`));
+
+      const stoppedRow = pi.gui.states.capsule.processes.find((row) => row.id === namedId);
+      assert.equal(stoppedRow?.running, false);
+      assert.equal(stoppedRow?.displayStatus.$i18n["zh-CN"], "用户已停止");
+      assert.match(stoppedRow?.displayElapsed ?? "", /^\d/);
+      assert.ok(
+        pi.gui.streams.some(
+          (item) => item.streamId === stoppedRow.streamId && item.chunk.includes("stopped by user"),
+        ),
+      );
 
       // 工具自己 stop：不重复通知
       const selfStopped = await tool.execute(
@@ -174,7 +184,7 @@ describe("picode-process tools", () => {
         0,
       );
 
-      // 自然结束：也回传会话
+      // 自然结束：同样只进上下文，胶囊里显示已完成
       const quick = await tool.execute(
         "start-quick",
         { action: "start", command: "echo quick-marker" },
@@ -187,7 +197,10 @@ describe("picode-process tools", () => {
       const exitNotice = await waitFor(() =>
         pi.messages.find((entry) => entry.message.details?.id === quickId),
       );
+      assert.equal(exitNotice.message.display, false);
       assert.match(exitNotice.message.content, /finished with exit code 0/);
+      const finishedRow = pi.gui.states.capsule.processes.find((row) => row.id === quickId);
+      assert.equal(finishedRow?.displayStatus.$i18n["zh-CN"], "已完成");
     } finally {
       await pi.handlers.session_shutdown();
     }

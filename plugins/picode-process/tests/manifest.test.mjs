@@ -28,9 +28,14 @@ describe("picode-process manifest", () => {
     const sectionEntry = manifest.contributions.entries.find((e) => e.id === "capsule-section");
     assert.equal(sectionEntry.view.type, "collapsible");
     assert.equal(sectionEntry.view.variant, "section");
-    assert.equal(sectionEntry.view.when?.$bind, "hasRunning");
+    // 胶囊同时展示运行中与最近终态的进程，用户停止/失败可在此看到
+    assert.equal(sectionEntry.view.when?.$bind, "hasProcesses");
     assert.equal(sectionEntry.view.body?.type, "list");
     assert.equal(sectionEntry.view.body?.each?.$bind, "processes");
+    const statusText = JSON.stringify(sectionEntry.view.body);
+    assert.ok(statusText.includes("$item.displayStatus"));
+    assert.ok(statusText.includes("$item.displayElapsed"));
+    assert.ok(statusText.includes("$item.running"));
 
     const capsuleBadge = manifest.contributions.entries.find((e) => e.id === "capsule-badge");
     assert.equal(capsuleBadge.badge?.$bind, "badge");
