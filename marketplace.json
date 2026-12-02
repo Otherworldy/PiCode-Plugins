@@ -113,7 +113,7 @@
     },
     {
       "name": "picode-process",
-      "version": "0.2.1",
+      "version": "0.3.0",
       "displayName": "Background Processes",
       "displayName_i18n": {
         "en-US": "Background Processes",
@@ -140,8 +140,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-process-v0.2.1/picode-process-0.2.1.zip",
-        "sha256": "41dc7b8bfc86350c4d146373a067a932e3ac5f7ac473c26de85d554b7274db91"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-process-v0.3.0/picode-process-0.3.0.zip",
+        "sha256": "6441c1f6c6216660e2476fa41bd89f88c0a22510bf0c20573a1c1f468979d5e9"
       }
     },
     {

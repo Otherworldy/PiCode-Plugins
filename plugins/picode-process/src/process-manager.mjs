@@ -6,6 +6,19 @@ const MAX_LOG_CHARS = 64 * 1024;
 const KILL_GRACE_MS = 2500;
 const EXIT_DRAIN_MS = 400;
 
+/**
+ * 没有显式命名时，用命令的第一个 token 生成一个短标签；
+ * 只保留程序名，去掉目录、引号和常见脚本后缀，避免整条命令变成进程名。
+ */
+export function deriveProcessName(command) {
+  const text = String(command ?? "").trim();
+  const quoted = text.match(/^["'](.+?)["']/);
+  const first = (quoted ? quoted[1] : (text.split(/\s+/)[0] ?? "")).replace(/^["']+|["']+$/g, "");
+  if (!first) return "";
+  const base = first.split(/[\\/]/).filter(Boolean).pop() ?? first;
+  return base.replace(/\.(?:exe|cmd|bat|sh|ps1)$/i, "") || first;
+}
+
 function pathExists(filePath) {
   try {
     accessSync(filePath, fsConstants.F_OK);
@@ -156,6 +169,7 @@ export function createProcessManager(options = {}) {
   const defaultCwd = options.cwd ?? process.cwd();
   const onChange = options.onChange ?? (() => {});
   const onOutput = options.onOutput ?? (() => {});
+  const onFinish = options.onFinish ?? (() => {});
 
   const processes = new Map();
   let nextId = 1;
@@ -203,8 +217,9 @@ export function createProcessManager(options = {}) {
    * 唯一的状态落定入口：子进程可能已退出但其孙进程仍持有 stdio，
    * 导致 Node 永远不会派发 `close`。这里保证任何路径下状态都会收敛，
    * 避免 UI 卡在 running/terminating。
+   * `fallbackReason` 区分自然退出与启动失败；显式 stop 走自己的 origin。
    */
-  function finalize(proc, status, exitCode) {
+  function finalize(proc, status, exitCode, fallbackReason = "exit") {
     if (proc.done) return false;
     proc.done = true;
     if (proc.exitTimer) {
@@ -217,6 +232,13 @@ export function createProcessManager(options = {}) {
     releaseStdio(proc);
     proc.resolveExited?.();
     onChange();
+    const origin = proc.stopOrigin ?? null;
+    const reason = origin === "shutdown" ? "shutdown" : origin ? "stop" : fallbackReason;
+    try {
+      onFinish({ ...snapshotRow(proc), reason, origin });
+    } catch {
+      // 监听方失败不能影响进程状态收敛
+    }
     return true;
   }
 
@@ -245,7 +267,10 @@ export function createProcessManager(options = {}) {
     const cmdText = typeof command === "string" ? command.trim() : "";
     if (!cmdText) throw new Error("command must be a non-empty string");
     const id = `proc_${nextId++}`;
-    const label = (typeof name === "string" && name.trim()) || cmdText.split(/\s+/)[0] || id;
+    const label =
+      (typeof name === "string" && name.trim().replace(/\s+/g, " ")) ||
+      deriveProcessName(cmdText) ||
+      id;
     const workDir = (typeof cwd === "string" && cwd.trim()) || defaultCwd;
 
     const shellSpec = resolveProcessShell({ customShell: options.shell });
@@ -295,6 +320,7 @@ export function createProcessManager(options = {}) {
       done: false,
       exitTimer: null,
       stopPromise: null,
+      stopOrigin: null,
       resolveExited: null,
       exited: null,
     };
@@ -308,7 +334,7 @@ export function createProcessManager(options = {}) {
     child.stderr?.on("data", (buf) => appendLog(proc, buf.toString("utf8")));
     child.on("error", (err) => {
       appendLog(proc, `\n[process error] ${err.message}\n`);
-      finalize(proc, "failed");
+      finalize(proc, "failed", undefined, "error");
     });
     child.on("exit", (code, signal) => {
       proc.exitCode = code ?? (signal ? 1 : null);
@@ -407,7 +433,7 @@ export function createProcessManager(options = {}) {
     });
   }
 
-  async function stop(id) {
+  async function stop(id, origin = "tool") {
     const proc = processes.get(id);
     if (!proc) return { ok: false, reason: "not_found" };
     if (proc.done) return { ok: true, alreadyExited: true, process: snapshotRow(proc) };
@@ -420,6 +446,7 @@ export function createProcessManager(options = {}) {
       return { ok: true, alreadyExited: true, process: snapshotRow(proc) };
     }
 
+    if (!proc.stopOrigin) proc.stopOrigin = origin;
     proc.status = "terminating";
     onChange();
 
@@ -458,7 +485,7 @@ export function createProcessManager(options = {}) {
     if (disposed) return;
     disposed = true;
     const runningIds = [...processes.values()].filter((p) => !p.done).map((p) => p.id);
-    await Promise.allSettled(runningIds.map((id) => stop(id)));
+    await Promise.allSettled(runningIds.map((id) => stop(id, "shutdown")));
     for (const proc of processes.values()) finalize(proc, "killed");
   }
 

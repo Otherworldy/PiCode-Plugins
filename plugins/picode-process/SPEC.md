@@ -22,13 +22,13 @@
    - Falls back to system shell (`cmd.exe` / `sh`) only when no bash executable is found.
 3. **Tools**:
    - Exactly one registered tool, `process(action, ...)`, so the session injects a single tool entry instead of one per operation.
-   - `process(action: "start", command, name?, cwd?)`
+   - `process(action: "start", command, name?, cwd?)` — `name` is the process identity in the GUI and in session notices; prompt guidelines require a short descriptive name, and when it is omitted the fallback label is only the command's program token (never the full command).
    - `process(action: "list", status?: "all" | "running" | "exited")`
    - `process(action: "output", id, tailLines?)`
    - `process(action: "stop", id)`
-   - Carries a short `promptSnippet` plus two `promptGuidelines` (prefer action start over shell `&`/`nohup`; do not sleep after start, read output on demand) so the single tool stays discoverable after the merge.
+   - Carries a short `promptSnippet` plus three `promptGuidelines` (prefer action start over shell `&`/`nohup`; always give the process a short name; do not sleep after start, read output on demand) so the single tool stays discoverable after the merge.
 4. **GUI Actions (`gui.onCall`)**:
-   - `stop({ id })` — terminates the specified process tree (POSIX process group / Windows `taskkill /T /F`) without aborting the active conversation turn. Always resolves: a shell that already exited is finalized with its real exit status (`alreadyExited`) instead of being relabelled, and a stop whose tree refuses to exit is force-finalized as `killed` after the grace window.
+   - `stop({ id })` — terminates the specified process tree (POSIX process group / Windows `taskkill /T /F`) without aborting the active conversation turn. Always resolves: a shell that already exited is finalized with its real exit status (`alreadyExited`) instead of being relabelled, and a stop whose tree refuses to exit is force-finalized as `killed` after the grace window. GUI stops are tagged with origin `user`; tool stops keep origin `tool`.
    - `selectProcess({ id })` — switches the active `streamId` shown in `workspace.sidePane.tab` and updates `selected` flags.
    - `clearFinished()` — removes exited processes from the Side Pane process switcher.
 5. **Lifecycle & State Convergence**:
@@ -36,3 +36,5 @@
    - `stop` is idempotent: concurrent calls share one termination promise, escalate to a forced tree kill after the grace window, and finalize the row regardless of whether `close` arrives.
    - Platform caveat: once the shell has exited, Windows can no longer enumerate its reparented descendants, so such a row is finalized with the shell's real status instead of claiming a tree kill. POSIX keeps signalling the process group, which survives its leader.
    - On `session_shutdown`, all active processes spawned by the session are cleanly terminated and finalized.
+   - Terminal states are reported back to the session as a `picode_process_finish` custom message (`display: true`) carrying the id, name, status, reason, origin, exit code and timing: when the agent is idle the notice is appended to the session record (visible to the user and included in the next turn), while a running turn receives it as a steer message. Tool-initiated `process stop` results and `session_shutdown` finalization emit no notice, since the tool result already reports the former and the latter has no session left to inform.
+   - Process rows display the label only (`displayTitle` = name); the full command is shown as a separate subtle line in the Side Pane header (`activeCommand`), never concatenated into the name.

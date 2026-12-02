@@ -10,15 +10,33 @@ function readGuiHandle(pi) {
 
 function formatDisplayTitle(row) {
   const name = typeof row.name === "string" ? row.name.trim() : "";
+  if (name) return name;
   const command = typeof row.command === "string" ? row.command.trim() : "";
-  if (!name || name === command || command.startsWith(`${name} `)) {
-    return command || name || row.id;
-  }
-  return `${name}: ${command}`;
+  return command || row.id;
+}
+
+function formatElapsed(startedAt, endedAt) {
+  const ms = Math.max(0, (endedAt ?? Date.now()) - startedAt);
+  if (ms < 1000) return `${ms}ms`;
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${minutes}m${String(totalSeconds % 60).padStart(2, "0")}s`;
+}
+
+function lastLogLine(text) {
+  const line =
+    String(text ?? "")
+      .split(/\r?\n/)
+      .filter((entry) => entry.trim())
+      .pop() ?? "";
+  const trimmed = line.trim();
+  return trimmed.length > 200 ? `${trimmed.slice(0, 200)}\u2026` : trimmed;
 }
 
 const PROCESS_ACTIONS = ["start", "list", "output", "stop"];
 const STATUS_FILTERS = ["all", "running", "exited"];
+const FINISH_NOTICE_TYPE = "picode_process_finish";
 
 const STATUS_I18N: Record<string, { "en-US": string; "zh-CN": string }> = {
   running: { "en-US": "running", "zh-CN": "运行中" },
@@ -85,6 +103,7 @@ export function createProcessesExtension(options = {}) {
         hasFinished: finishedCount > 0,
         activeProcessId: activeRow?.id ?? null,
         activeStreamId: activeRow?.streamId ?? "none",
+        activeCommand: activeRow?.command ?? "",
         activeTitle: activeRow?.displayTitle ?? {
           $i18n: {
             "en-US": "No processes",
@@ -106,9 +125,51 @@ export function createProcessesExtension(options = {}) {
       }
     };
 
+    // 终态回传会话：模型空闲时写入会话记录（下一轮可见），运行中以 steer 立即送达。
+    // 模型自己 process stop 的结果已经在工具返回里，不重复通知。
+    function notifyFinished(row) {
+      if (!row || row.reason === "shutdown") return;
+      if (row.reason === "stop" && row.origin !== "user") return;
+
+      const elapsed = formatElapsed(row.startedAt, row.endedAt);
+      let content;
+      if (row.reason === "stop") {
+        content = `Background process ${row.id} (${row.name}) was stopped by the user after ${elapsed}.`;
+      } else if (row.reason === "error") {
+        content = `Background process ${row.id} (${row.name}) failed to start after ${elapsed}.`;
+      } else if (row.status === "completed") {
+        content = `Background process ${row.id} (${row.name}) finished with exit code 0 after ${elapsed}.`;
+      } else {
+        content = `Background process ${row.id} (${row.name}) exited with code ${
+          row.exitCode ?? "unknown"
+        } after ${elapsed}.`;
+      }
+      if (row.reason === "stop" || row.status !== "completed") {
+        let tail = "";
+        try {
+          tail = lastLogLine(manager.output(row.id, 5)?.text);
+        } catch {
+          // process already cleared
+        }
+        if (tail) content += `\nLast output: ${tail}`;
+      }
+
+      try {
+        pi.sendMessage?.({
+          customType: FINISH_NOTICE_TYPE,
+          display: true,
+          content,
+          details: { ...row, notice: true },
+        });
+      } catch {
+        // session may already be torn down (shutdown race)
+      }
+    }
+
     const manager = createProcessManager({
       cwd: options.cwd ?? process.cwd(),
       onChange: publishAll,
+      onFinish: notifyFinished,
       onOutput: (proc, chunk) => {
         gui?.pushStream(proc.streamId, chunk);
       },
@@ -118,7 +179,7 @@ export function createProcessesExtension(options = {}) {
       gui.onCall("stop", async (params) => {
         const id = typeof params?.id === "string" ? params.id : "";
         if (!id) return { ok: false, error: "missing process id" };
-        const result = await manager.stop(id);
+        const result = await manager.stop(id, "user");
         publishAll();
         return result;
       });
@@ -156,6 +217,7 @@ export function createProcessesExtension(options = {}) {
         "Manage background shell processes: action start runs a long-running command, list shows processes, output reads recent logs, stop terminates one.",
       promptGuidelines: [
         "process tool: use action start for long-running commands (dev servers, watchers, builds) instead of shell background patterns like &, nohup, or setsid; run action list first when a duplicate would be noisy.",
+        "process tool: always pass a short descriptive name with action start (e.g. dev-server, test-watcher); the UI and completion notices identify a process by that name, not by its command.",
         "process tool: action start returns immediately - keep working instead of sleeping; use action output when you need progress, and action stop to clean up.",
       ],
       parameters: Type.Object({
@@ -164,7 +226,10 @@ export function createProcessesExtension(options = {}) {
           Type.String({ description: "Shell command to run. Required for start." }),
         ),
         name: Type.Optional(
-          Type.String({ description: "Short human-readable label. Only for start." }),
+          Type.String({
+            description:
+              "Short human-readable label shown in the UI and notices, e.g. dev-server. Always provide it for start; do not paste the command.",
+          }),
         ),
         cwd: Type.Optional(
           Type.String({ description: "Working directory. Only for start." }),

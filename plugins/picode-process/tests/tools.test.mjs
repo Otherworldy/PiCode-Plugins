@@ -38,13 +38,59 @@ function createFakePi() {
   return {
     tools: [],
     handlers: {},
+    messages: [],
     registerTool(definition) {
       this.tools.push(definition);
     },
     on(event, handler) {
       this.handlers[event] = handler;
     },
+    sendMessage(message, options) {
+      this.messages.push({ message, options });
+    },
   };
+}
+
+function createFakeGui() {
+  return {
+    states: {},
+    calls: {},
+    streams: [],
+    publishState(surfaceId, state) {
+      this.states[surfaceId] = state;
+    },
+    pushStream(streamId, chunk) {
+      this.streams.push({ streamId, chunk });
+    },
+    onCall(action, handler) {
+      this.calls[action] = handler;
+    },
+  };
+}
+
+function waitFor(predicate, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + timeoutMs;
+    const tick = () => {
+      let value;
+      try {
+        value = predicate();
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      if (value) {
+        resolve(value);
+        return;
+      }
+      if (Date.now() > deadline) {
+        reject(new Error("timed out waiting for condition"));
+        return;
+      }
+      setTimeout(tick, 25);
+    };
+    tick();
+  });
 }
 
 async function findOutput(tool, id, ctx, predicate) {
@@ -78,6 +124,73 @@ describe("picode-process tools", () => {
     assert.deepEqual(tool.parameters.properties.action.enum, ["start", "list", "output", "stop"]);
     assert.equal(tool.parameters.properties.action.anyOf, undefined);
     assert.equal(tool.parameters.properties.status.enum.join(","), "all,running,exited");
+  });
+
+  it("labels processes by the model-provided name and reports terminal states to the session", async () => {
+    const pi = createFakePi();
+    pi.gui = createFakeGui();
+    createProcessesExtension()(pi);
+    const [tool] = pi.tools;
+    const ctx = { cwd: process.cwd() };
+    const longRunning = `"${process.execPath.replace(/\\/g, "/")}" -e "setInterval(() => {}, 1000)"`;
+
+    try {
+      // 显式名称：界面只展示名称，不再拼上整条命令
+      const named = await tool.execute(
+        "start-named",
+        { action: "start", command: longRunning, name: "tick-1s" },
+        null,
+        null,
+        ctx,
+      );
+      const namedId = named.details.process.id;
+      const namedRow = pi.gui.states.capsule.processes.find((row) => row.id === namedId);
+      assert.equal(namedRow?.displayTitle, "tick-1s");
+      assert.match(namedRow?.displaySummary.$i18n["zh-CN"], /^tick-1s \(/);
+
+      // 手动停止：回传会话
+      const stopResult = await pi.gui.calls.stop({ id: namedId });
+      assert.equal(stopResult.ok, true);
+      const userNotice = await waitFor(() =>
+        pi.messages.find((entry) => entry.message.details?.id === namedId),
+      );
+      assert.equal(userNotice.message.customType, "picode_process_finish");
+      assert.equal(userNotice.message.display, true);
+      assert.match(userNotice.message.content, new RegExp(`${namedId} \\(tick-1s\\) was stopped by the user`));
+
+      // 工具自己 stop：不重复通知
+      const selfStopped = await tool.execute(
+        "start-self-stop",
+        { action: "start", command: longRunning, name: "self-stop" },
+        null,
+        null,
+        ctx,
+      );
+      const selfStoppedId = selfStopped.details.process.id;
+      await tool.execute("stop-self", { action: "stop", id: selfStoppedId }, null, null, ctx);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      assert.equal(
+        pi.messages.filter((entry) => entry.message.details?.id === selfStoppedId).length,
+        0,
+      );
+
+      // 自然结束：也回传会话
+      const quick = await tool.execute(
+        "start-quick",
+        { action: "start", command: "echo quick-marker" },
+        null,
+        null,
+        ctx,
+      );
+      const quickId = quick.details.process.id;
+      assert.equal(quick.details.process.name, "echo");
+      const exitNotice = await waitFor(() =>
+        pi.messages.find((entry) => entry.message.details?.id === quickId),
+      );
+      assert.match(exitNotice.message.content, /finished with exit code 0/);
+    } finally {
+      await pi.handlers.session_shutdown();
+    }
   });
 
   it("routes every action through the single tool", async () => {

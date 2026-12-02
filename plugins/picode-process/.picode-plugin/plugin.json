@@ -1,6 +1,6 @@
 {
   "name": "picode-process",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "displayName": "Background Processes",
   "displayNameI18n": {
     "en-US": "Background Processes",
@@ -395,19 +395,36 @@
               },
               "children": [
                 {
-                  "type": "text",
-                  "text": {
-                    "$bind": "activeTitle",
-                    "fallback": {
-                      "$i18n": {
-                        "en-US": "Processes",
-                        "zh-CN": "进程"
-                      }
+                  "type": "column",
+                  "gap": "xs",
+                  "grow": true,
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": {
+                        "$bind": "activeTitle",
+                        "fallback": {
+                          "$i18n": {
+                            "en-US": "Processes",
+                            "zh-CN": "进程"
+                          }
+                        }
+                      },
+                      "tone": "subtle",
+                      "size": "sm",
+                      "clamp": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": {
+                        "$bind": "activeCommand",
+                        "fallback": ""
+                      },
+                      "tone": "subtlest",
+                      "size": "sm",
+                      "clamp": 1
                     }
-                  },
-                  "tone": "subtle",
-                  "size": "sm",
-                  "clamp": 1
+                  ]
                 },
                 {
                   "type": "row",

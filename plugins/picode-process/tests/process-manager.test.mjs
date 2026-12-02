@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createProcessManager, resolveProcessShell } from "../src/process-manager.mjs";
+import { createProcessManager, deriveProcessName, resolveProcessShell } from "../src/process-manager.mjs";
 
 const bashSpec = resolveProcessShell();
 const NO_BASH = bashSpec.dialect === "system" ? "bash is unavailable" : false;
@@ -42,6 +42,46 @@ describe("process-manager", () => {
     });
     assert.equal(posixBash.file, "/bin/bash");
     assert.deepEqual(posixBash.args, ["-c"]);
+  });
+
+  it("derives a short fallback name from the command instead of the whole command", () => {
+    assert.equal(deriveProcessName('"C:/Program Files/nodejs/node.exe" -e "x"'), "node");
+    assert.equal(deriveProcessName("bash -lc 'npm test'"), "bash");
+    assert.equal(deriveProcessName("while true; do echo hi; done"), "while");
+    assert.equal(deriveProcessName("   "), "");
+  });
+
+  it("reports finish reason and stop origin to the finish listener", { skip: NO_BASH }, async (t) => {
+    const finishes = [];
+    const manager = createProcessManager({ onFinish: (row) => finishes.push(row) });
+    t.after(async () => {
+      await manager.disposeAll();
+    });
+
+    const quick = manager.start({ name: "quick", command: "echo finish-probe" });
+    const deadline = Date.now() + 5000;
+    while (!finishes.some((row) => row.id === quick.id) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const natural = finishes.find((row) => row.id === quick.id);
+    assert.equal(natural?.reason, "exit");
+    assert.equal(natural?.origin, null);
+    assert.equal(natural?.status, "completed");
+
+    const long = manager.start({ name: "long", command: "sleep 30 & wait" });
+    await new Promise((r) => setTimeout(r, 300));
+    await manager.stop(long.id, "user");
+    const stopped = finishes.find((row) => row.id === long.id);
+    assert.equal(stopped?.reason, "stop");
+    assert.equal(stopped?.origin, "user");
+    assert.equal(stopped?.status, "killed");
+
+    const shutdownProc = manager.start({ name: "shutdown-probe", command: "sleep 30 & wait" });
+    await new Promise((r) => setTimeout(r, 300));
+    await manager.disposeAll();
+    const shutdownFinish = finishes.find((row) => row.id === shutdownProc.id);
+    assert.equal(shutdownFinish?.reason, "shutdown");
+    assert.equal(shutdownFinish?.origin, "shutdown");
   });
 
   it("executes bash loop syntax directly, streams chunks, reads tail, and stops cleanly", { skip: NO_BASH }, async (t) => {
