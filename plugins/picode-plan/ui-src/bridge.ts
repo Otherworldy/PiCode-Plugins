@@ -11,6 +11,7 @@ export interface PlanStep {
 export interface PlanReviewState {
   status: "idle" | "pending" | "approved" | "changes_requested" | "dismissed";
   revision: number;
+  planId?: string;
   title: string;
   markdown: string;
   previousMarkdown?: string;
@@ -300,6 +301,7 @@ function normalizeReviewState(raw: unknown): PlanReviewState {
   return {
     status,
     revision: typeof rec.revision === "number" && Number.isFinite(rec.revision) ? rec.revision : 0,
+    planId: typeof rec.planId === "string" ? rec.planId : undefined,
     title: typeof rec.title === "string" ? rec.title : "",
     markdown: typeof rec.markdown === "string" ? rec.markdown : "",
     previousMarkdown: typeof rec.previousMarkdown === "string" ? rec.previousMarkdown : "",

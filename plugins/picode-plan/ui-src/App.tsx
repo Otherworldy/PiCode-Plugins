@@ -134,7 +134,7 @@ const PlanReviewWorkspace: React.FC = () => {
 
   const bridgeRef = useRef<PlanReviewBridge | null>(null);
   const viewerRef = useRef<ViewerHandle | null>(null);
-  const lastRevisionRef = useRef<number>(0);
+  const lastPlanKeyRef = useRef<string>("0");
   const userOverrodeThemeRef = useRef<boolean>(false);
   const submittingRef = useRef<boolean>(false);
 
@@ -168,8 +168,9 @@ const PlanReviewWorkspace: React.FC = () => {
       onState: (next) => {
         setPlan(next);
         setErrorMessage(null);
-        if (next.revision !== lastRevisionRef.current) {
-          lastRevisionRef.current = next.revision;
+        const planKey = next.planId || String(next.revision);
+        if (planKey !== lastPlanKeyRef.current) {
+          lastPlanKeyRef.current = planKey;
           setAnnotations([]);
           setSelectedAnnotationId(null);
           setActiveHeadingId(null);
@@ -367,8 +368,8 @@ const PlanReviewWorkspace: React.FC = () => {
         const res = await bridgeRef.current.call(
           "approve",
           trimmed
-            ? { revision: plan.revision, notes: trimmed }
-            : { revision: plan.revision },
+            ? { planId: plan.planId, revision: plan.revision, notes: trimmed }
+            : { planId: plan.planId, revision: plan.revision },
         );
         const failure = extractCallFailure(res);
         if (failure) {
@@ -385,7 +386,7 @@ const PlanReviewWorkspace: React.FC = () => {
         setSubmitting(null);
       }
     },
-    [copy, extractCallFailure, isPending, plan.revision],
+    [copy, extractCallFailure, isPending, plan.planId, plan.revision],
   );
 
   const callRequestChanges = useCallback(
@@ -397,6 +398,7 @@ const PlanReviewWorkspace: React.FC = () => {
       setErrorMessage(null);
       try {
         const res = await bridgeRef.current.call("requestChanges", {
+          planId: plan.planId,
           revision: plan.revision,
           feedbackMarkdown: cleaned,
           annotationCount,
@@ -418,7 +420,7 @@ const PlanReviewWorkspace: React.FC = () => {
         setSubmitting(null);
       }
     },
-    [canEditAnnotations, copy, extractCallFailure, plan.revision],
+    [canEditAnnotations, copy, extractCallFailure, plan.planId, plan.revision],
   );
 
   const callDismiss = useCallback(async () => {
@@ -427,7 +429,10 @@ const PlanReviewWorkspace: React.FC = () => {
     setSubmitting("dismiss");
     setErrorMessage(null);
     try {
-      const res = await bridgeRef.current.call("dismiss", { revision: plan.revision });
+      const res = await bridgeRef.current.call("dismiss", {
+        planId: plan.planId,
+        revision: plan.revision,
+      });
       const failure = extractCallFailure(res);
       if (failure) {
         setErrorMessage(copy.actionFailed(failure));
@@ -438,7 +443,7 @@ const PlanReviewWorkspace: React.FC = () => {
       submittingRef.current = false;
       setSubmitting(null);
     }
-  }, [copy, extractCallFailure, isPending, plan.revision]);
+  }, [copy, extractCallFailure, isPending, plan.planId, plan.revision]);
 
   const decisionSpec = useMemo(() => {
     const raw = buildDecisionSpec({
@@ -826,7 +831,7 @@ const PlanReviewWorkspace: React.FC = () => {
                       planDiffStats={planDiff?.stats ?? null}
                       isPlanDiffActive={false}
                       onPlanDiffToggle={() => setIsDiffView(true)}
-                      remountToken={`plan-v${plan.revision}-${gridEnabled ? "grid" : "clean"}`}
+                      remountToken={`plan-${plan.planId || plan.revision}-${gridEnabled ? "grid" : "clean"}`}
                     />
 
                     <div className="mb-3 flex w-full max-w-[832px] items-center justify-start">

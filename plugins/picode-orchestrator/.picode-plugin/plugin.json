@@ -1,0 +1,189 @@
+{
+  "name": "picode-orchestrator",
+  "version": "0.1.0",
+  "displayName": "Orchestrator",
+  "displayNameI18n": {
+    "zh-CN": "模型编排",
+    "en-US": "Orchestrator"
+  },
+  "description": "在同一会话中协调规划、执行与验收模型。",
+  "descriptionI18n": {
+    "zh-CN": "在同一会话中协调规划、执行与验收模型。",
+    "en-US": "Coordinate planning, execution, and review models in one session."
+  },
+  "author": "picode-orchestrator",
+  "license": "MIT",
+  "keywords": [
+    "picode-plugin",
+    "orchestration",
+    "virtual-model",
+    "pi-extension"
+  ],
+  "piExtensions": [
+    "extensions/orchestrator.mjs"
+  ],
+  "toolLabels": {
+    "handoff_to_executor": {
+      "title": "Handoff to Executor",
+      "titleI18n": {
+        "en-US": "Handoff to Executor",
+        "zh-CN": "交接给 Executor"
+      }
+    },
+    "handoff_to_planner": {
+      "title": "Handoff to Planner",
+      "titleI18n": {
+        "en-US": "Handoff to Planner",
+        "zh-CN": "回交给 Planner"
+      }
+    }
+  },
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "open-orchestrator-config",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.composer.modelMenu",
+        "scope": "workspace",
+        "title": "Orchestrator 模式",
+        "titleI18n": {
+          "zh-CN": "Orchestrator 模式",
+          "en-US": "Orchestrator mode"
+        },
+        "icon": "workflow",
+        "targetSurfaceId": "orchestrator-config",
+        "confirmActionId": "confirm-orchestrator",
+        "configuredModel": {
+          "providerId": "picode-orchestrator",
+          "modelId": "orchestrator",
+          "displayName": "Orchestrator"
+        },
+        "renderer": "native",
+        "view": {
+          "type": "text",
+          "text": "Orchestrator"
+        },
+        "capabilities": [],
+        "actions": [
+          {
+            "id": "configure",
+            "title": "Configure",
+            "access": "read",
+            "requires": [],
+            "gesture": true
+          }
+        ]
+      },
+      {
+        "id": "orchestrator-config",
+        "kind": "ui",
+        "version": 1,
+        "slot": "app.dialog",
+        "scope": "workspace",
+        "surfaceId": "orchestrator-config",
+        "title": "Orchestrator",
+        "titleI18n": {
+          "zh-CN": "Orchestrator",
+          "en-US": "Orchestrator"
+        },
+        "renderer": "native",
+        "runner": "runner/model-menu.mjs",
+        "actions": [
+          {
+            "id": "read-orchestrator-config",
+            "title": "读取模型选择",
+            "access": "read",
+            "requires": []
+          },
+          {
+            "id": "confirm-orchestrator",
+            "title": "启用 Orchestrator",
+            "access": "read",
+            "requires": [],
+            "gesture": true
+          }
+        ],
+        "capabilities": [],
+        "initialStateActionId": "read-orchestrator-config",
+        "view": {
+          "type": "column",
+          "gap": "md",
+          "children": [
+            {
+              "type": "text",
+              "text": {
+                "$i18n": {
+                  "zh-CN": "为三个阶段选择模型和思考等级。验收模型可留空并继承规划模型。",
+                  "en-US": "Choose a model and thought level for each stage. Leave Review empty to inherit Planner."
+                }
+              }
+            },
+            {
+              "type": "form",
+              "fields": [
+                {
+                  "type": "select",
+                  "id": "plannerIndex",
+                  "title": { "$i18n": { "zh-CN": "Planner · 规划", "en-US": "Planner · Plan" } },
+                  "placeholder": { "$i18n": { "zh-CN": "选择规划模型", "en-US": "Choose a planning model" } },
+                  "options": { "$bind": "$state.modelOptions" },
+                  "defaultValue": { "$bind": "$state.plannerIndex" },
+                  "required": true
+                },
+                {
+                  "type": "select",
+                  "id": "plannerThought",
+                  "title": { "$i18n": { "zh-CN": "Planner 思考等级", "en-US": "Planner thought level" } },
+                  "placeholder": { "$i18n": { "zh-CN": "使用模型默认", "en-US": "Use model default" } },
+                  "optionsBy": "plannerIndex",
+                  "options": { "$bind": "$state.thoughtOptions" },
+                  "defaultValue": { "$bind": "$state.plannerThought" }
+                },
+                {
+                  "type": "select",
+                  "id": "executorIndex",
+                  "title": { "$i18n": { "zh-CN": "Executor · 实施", "en-US": "Executor · Implement" } },
+                  "placeholder": { "$i18n": { "zh-CN": "选择实施模型", "en-US": "Choose an implementation model" } },
+                  "options": { "$bind": "$state.modelOptions" },
+                  "defaultValue": { "$bind": "$state.executorIndex" },
+                  "required": true
+                },
+                {
+                  "type": "select",
+                  "id": "executorThought",
+                  "title": { "$i18n": { "zh-CN": "Executor 思考等级", "en-US": "Executor thought level" } },
+                  "placeholder": { "$i18n": { "zh-CN": "使用模型默认", "en-US": "Use model default" } },
+                  "optionsBy": "executorIndex",
+                  "options": { "$bind": "$state.thoughtOptions" },
+                  "defaultValue": { "$bind": "$state.executorThought" }
+                },
+                {
+                  "type": "select",
+                  "id": "reviewIndex",
+                  "title": { "$i18n": { "zh-CN": "Review · 验收", "en-US": "Review · Verify" } },
+                  "placeholder": { "$i18n": { "zh-CN": "继承 Planner", "en-US": "Inherit Planner" } },
+                  "options": { "$bind": "$state.modelOptions" },
+                  "defaultValue": { "$bind": "$state.reviewIndex" }
+                },
+                {
+                  "type": "select",
+                  "id": "reviewThought",
+                  "title": { "$i18n": { "zh-CN": "Review 思考等级", "en-US": "Review thought level" } },
+                  "placeholder": { "$i18n": { "zh-CN": "使用模型默认", "en-US": "Use model default" } },
+                  "optionsBy": "reviewIndex",
+                  "options": { "$bind": "$state.thoughtOptions" },
+                  "defaultValue": { "$bind": "$state.reviewThought" }
+                }
+              ],
+              "submitAction": "confirm-orchestrator",
+              "submitTitle": { "$i18n": { "zh-CN": "在此会话启用", "en-US": "Enable for this session" } },
+              "cancelTitle": { "$i18n": { "zh-CN": "取消", "en-US": "Cancel" } }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

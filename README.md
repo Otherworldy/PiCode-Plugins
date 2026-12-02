@@ -19,6 +19,7 @@ https://raw.githubusercontent.com/Otherworldy/PiCode-Plugins/main/marketplace.js
 | `picode-memory` | 项目记忆 / Workspace Memory | Productivity | Persistent project-scoped memory with layered settings, automatic extraction, and diff-reviewed consolidation. |
 | `picode-process` | 后台进程 / Background Processes | Developer Tools | Run and monitor background shell processes with live log streaming and lifecycle controls. |
 | `picode-ask-me` | 结构化提问 / Ask Me | Utilities | Ask structured clarifying questions with interactive options through the PiCode native Host API. |
+| `picode-orchestrator` | 模型编排 / Orchestrator | Productivity | Coordinate planner, executor, and review models in one session with stage-aware routing and handoff tracking. |
 
 ## Local Packaging & Verification
 

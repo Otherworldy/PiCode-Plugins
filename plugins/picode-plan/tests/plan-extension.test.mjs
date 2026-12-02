@@ -29,8 +29,17 @@ registerHooks({
 
 const { createPlanExtension } = await import(pathToFileURL(join(ROOT, "extensions/plan.ts")).href);
 
-function createMockHarness({ initialActiveMode = null, branchEntries = [] } = {}) {
+function createMockHarness({
+  initialActiveMode = null,
+  initialActiveTools = ["read", "bash", "edit", "write"],
+  droppedToolNames = [],
+  branchEntries = [],
+  sessionId = "sess-test",
+  parentSession,
+} = {}) {
   const tools = new Map();
+  const activeTools = new Set(initialActiveTools);
+  const activeToolWrites = [];
   const events = new Map();
   const callHandlers = new Map();
   const modeListeners = new Set();
@@ -48,7 +57,7 @@ function createMockHarness({ initialActiveMode = null, branchEntries = [] } = {}
   const gui = {
     pluginId: "picode-plan@local",
     workspaceKey: "ws-test",
-    sessionId: "sess-test",
+    sessionId,
     publishState(surfaceId, state) {
       published.push({ surfaceId, state });
       latestState.set(surfaceId, state);
@@ -95,6 +104,16 @@ function createMockHarness({ initialActiveMode = null, branchEntries = [] } = {}
     registerTool(def) {
       tools.set(def.name, def);
     },
+    getActiveTools() {
+      return [...activeTools];
+    },
+    setActiveTools(next) {
+      activeToolWrites.push([...next]);
+      activeTools.clear();
+      for (const name of next) {
+        if (!droppedToolNames.includes(name)) activeTools.add(name);
+      }
+    },
     on(name, handler) {
       const list = events.get(name) ?? [];
       list.push(handler);
@@ -113,6 +132,8 @@ function createMockHarness({ initialActiveMode = null, branchEntries = [] } = {}
   const ctx = {
     sessionManager: {
       getBranch: () => branchEntries,
+      getSessionId: () => sessionId,
+      getHeader: () => ({ parentSession }),
     },
   };
 
@@ -120,10 +141,13 @@ function createMockHarness({ initialActiveMode = null, branchEntries = [] } = {}
   extension(pi);
 
   return {
+    currentPlanId: () => latestState.get("plan-review").planId,
     gui,
     pi,
     ctx,
     tools,
+    activeTools: () => [...activeTools],
+    activeToolWrites,
     callHandlers,
     published,
     latestState,
@@ -150,6 +174,96 @@ function createMockHarness({ initialActiveMode = null, branchEntries = [] } = {}
 }
 
 describe("picode-plan extension lifecycle", () => {
+  it("keeps plans, progress, and decisions separate across sessions in the same workspace", async () => {
+    const a = createMockHarness({ sessionId: "session-a" });
+    const b = createMockHarness({ sessionId: "session-b" });
+    await Promise.all([a.emit("session_start"), b.emit("session_start")]);
+    await Promise.all([a, b].map((h) => h.tools.get("plan_submit").execute("submit", {
+      title: h.gui.sessionId,
+      markdown: `# Plan for ${h.gui.sessionId}`,
+      steps: [{ title: `Step for ${h.gui.sessionId}` }],
+    })));
+    await a.tools.get("plan_progress").execute("progress", {
+      steps: [{ title: "Step for session-a", status: "in_progress" }],
+    });
+    await a.callHandlers.get("approve")({ revision: 1, planId: a.currentPlanId() });
+    assert.equal(a.latestState.get("plan-review").status, "approved");
+    assert.equal(a.latestState.get("plan-todo-drawer").hasActiveTodo, true);
+    assert.equal(b.latestState.get("plan-review").status, "pending");
+    assert.equal(b.latestState.get("plan-todo-drawer").hasActiveTodo, false);
+    assert.equal(b.sentMessages.length, 0);
+    assert.equal(a.appendedEntries.at(-1).data.sessionId, "session-a");
+    assert.equal(b.appendedEntries.at(-1).data.sessionId, "session-b");
+
+    const restored = createMockHarness({
+      sessionId: "session-b",
+      branchEntries: [...b.appendedEntries, ...a.appendedEntries],
+    });
+    await restored.emit("session_start");
+    assert.equal(restored.latestState.get("plan-review").markdown, "# Plan for session-b");
+    assert.equal(restored.latestState.get("plan-progress").steps[0].title, "Step for session-b");
+  });
+
+  it("rejects review actions from a different branch with the same revision", async () => {
+    const branchEntries = [];
+    const h = createMockHarness({ branchEntries });
+    const submit = h.tools.get("plan_submit");
+    await submit.execute("submit-a", { title: "A", markdown: "# A" });
+    const planId = h.currentPlanId();
+    branchEntries.length = 0;
+    await h.emit("session_tree");
+    await submit.execute("submit-b", { title: "B", markdown: "# B" });
+    assert.equal(h.latestState.get("plan-review").revision, 1);
+    for (const action of ["approve", "requestChanges", "dismiss"]) {
+      const result = await h.callHandlers.get(action)({
+        planId, revision: 1, feedbackMarkdown: "Feedback for A",
+      });
+      assert.equal(result.ok, false);
+    }
+    assert.equal(h.latestState.get("plan-review").status, "pending");
+    assert.equal(h.sentMessages.length, 0);
+  });
+
+  it("restores legacy history and clears all surfaces when navigating to a branch without a plan", async () => {
+    const branchEntries = [{
+      type: "custom",
+      customType: "picode-plan",
+      data: {
+        schemaVersion: 1,
+        title: "Legacy plan",
+        markdown: "# Legacy",
+        revision: 1,
+        status: "pending",
+        steps: [{ title: "Legacy step" }],
+      },
+    }];
+    const h = createMockHarness({ branchEntries });
+    await h.emit("session_start");
+    assert.equal(h.latestState.get("plan-review").title, "Legacy plan");
+    const legacyFork = createMockHarness({
+      sessionId: "legacy-fork",
+      parentSession: "parent.jsonl",
+      branchEntries: [...branchEntries],
+    });
+    await legacyFork.emit("session_start");
+    assert.equal(legacyFork.latestState.get("plan-review").status, "idle");
+
+    await h.tools.get("plan_submit").execute("submit", {
+      title: "Current plan",
+      markdown: "# Current",
+    });
+    const forked = createMockHarness({ sessionId: "fork", branchEntries: [...branchEntries] });
+    await forked.emit("session_start");
+    assert.equal(forked.latestState.get("plan-review").status, "idle");
+
+    branchEntries.length = 0;
+    await h.emit("session_tree");
+    assert.equal(h.latestState.get("plan-review").status, "idle");
+    assert.equal(h.latestState.get("plan-review").badge, "");
+    assert.equal(h.latestState.get("plan-progress").hasSteps, false);
+    assert.equal(h.latestState.get("plan-todo-drawer").hasActiveTodo, false);
+    assert.deepEqual(h.settledHolds, ["plan-review"]);
+  });
   it("injects and removes system prompt section on mode toggle", async () => {
     const h = createMockHarness();
     const sections = {};
@@ -219,6 +333,7 @@ describe("picode-plan extension lifecycle", () => {
     // User requests changes -> settles hold, stays IN plan mode, sends feedback message
     const reqChanges = h.callHandlers.get("requestChanges");
     const changeResult = await reqChanges({
+      planId: h.currentPlanId(),
       feedbackMarkdown: "# Plan Feedback\n\nPlease handle token refresh.",
       annotationCount: 1,
     });
@@ -248,7 +363,7 @@ describe("picode-plan extension lifecycle", () => {
 
     // User approves with notes -> settles hold, exits plan mode via requestModeChange(null), sends approval message
     const approve = h.callHandlers.get("approve");
-    const approveResult = await approve({ notes: "Start with step 1 first." });
+    const approveResult = await approve({ planId: h.currentPlanId(), notes: "Start with step 1 first." });
     assert.equal(approveResult.ok, true);
     assert.equal(approveResult.status, "approved");
     assert.equal(approveResult.exitedPlanMode, true);
@@ -272,7 +387,7 @@ describe("picode-plan extension lifecycle", () => {
     });
 
     const dismiss = h.callHandlers.get("dismiss");
-    const res = await dismiss({});
+    const res = await dismiss({ planId: h.currentPlanId() });
     assert.equal(res.ok, true);
     assert.equal(res.status, "dismissed");
     assert.deepEqual(h.settledHolds, ["plan-review"]);
@@ -380,7 +495,8 @@ describe("picode-plan extension lifecycle", () => {
     });
 
     // Stale revision is rejected without settling or messaging
-    const staleApprove = await approve({ revision: 99 });
+    const planId = h.currentPlanId();
+    const staleApprove = await approve({ revision: 99, planId });
     assert.equal(staleApprove.ok, false);
     assert.equal(staleApprove.alreadySettled, true);
     assert.equal(h.latestState.get("plan-review")?.status, "pending");
@@ -388,8 +504,8 @@ describe("picode-plan extension lifecycle", () => {
 
     // Simulate desktop + mobile concurrent clicks on revision 1
     const [first, second] = await Promise.all([
-      approve({ revision: 1, notes: "Desktop click" }),
-      approve({ revision: 1, notes: "Mobile click" }),
+      approve({ revision: 1, planId, notes: "Desktop click" }),
+      approve({ revision: 1, planId, notes: "Mobile click" }),
     ]);
 
     assert.equal(first.ok, true);
@@ -407,6 +523,7 @@ describe("picode-plan extension lifecycle", () => {
 
     // Subsequent requestChanges after approval is rejected without duplicate message
     const lateChanges = await requestChanges({
+      planId,
       revision: 1,
       feedbackMarkdown: "Too late",
       annotationCount: 1,
@@ -417,7 +534,7 @@ describe("picode-plan extension lifecycle", () => {
     assert.equal(h.sentMessages.length, 1);
 
     // Subsequent dismiss after approval does not overwrite approved status
-    const lateDismiss = await dismiss({ revision: 1 });
+    const lateDismiss = await dismiss({ revision: 1, planId });
     assert.equal(lateDismiss.ok, true);
     assert.equal(lateDismiss.alreadySettled, true);
     assert.equal(lateDismiss.status, "approved");
@@ -428,16 +545,18 @@ describe("picode-plan extension lifecycle", () => {
       title: "Race Safety Plan v2",
       markdown: "# Race Safety Plan v2",
     });
-    const dismissV2 = await dismiss({ revision: 2 });
+    const nextPlanId = h.currentPlanId();
+    const dismissV2 = await dismiss({ revision: 2, planId: nextPlanId });
     assert.equal(dismissV2.ok, true);
     assert.equal(dismissV2.status, "dismissed");
 
-    const approveAfterDismiss = await approve({ revision: 2 });
+    const approveAfterDismiss = await approve({ revision: 2, planId: nextPlanId });
     assert.equal(approveAfterDismiss.ok, false);
     assert.equal(approveAfterDismiss.alreadySettled, true);
     assert.equal(approveAfterDismiss.status, "dismissed");
 
     const changesAfterDismiss = await requestChanges({
+      planId: nextPlanId,
       revision: 2,
       feedbackMarkdown: "Revise step 2",
       annotationCount: 1,
@@ -447,7 +566,170 @@ describe("picode-plan extension lifecycle", () => {
     assert.equal(h.sentMessages.length, 2);
     assert.match(h.sentMessages[1], /Revise step 2/);
   });
+});
 
+describe("picode-plan tool exposure", () => {
+  it("registers plan tools inactive and only activates them while Plan mode is on", () => {
+    const h = createMockHarness();
+    assert.equal(h.tools.get("plan_submit").defaultActive, false);
+    assert.equal(h.tools.get("plan_progress").defaultActive, false);
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write"]);
+
+    h.setHostMode({ pluginId: "picode-plan@local", modeId: "plan" });
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write", "plan_submit", "plan_progress"]);
+
+    h.setHostMode(null);
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write"]);
+  });
+
+  it("activates plan tools on session start in Plan mode and keeps plan_progress during implementation", async () => {
+    const h = createMockHarness({
+      initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" },
+    });
+    await h.emit("session_start", {});
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write", "plan_submit", "plan_progress"]);
+
+    await h.tools.get("plan_submit").execute("submit", {
+      title: "Ship feature",
+      markdown: "# Ship feature",
+      steps: [{ title: "Implement" }, { title: "Verify" }],
+    });
+    const approved = await h.callHandlers.get("approve")({ planId: h.currentPlanId(), revision: 1 });
+    assert.equal(approved.exitedPlanMode, true);
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write", "plan_progress"]);
+
+    await h.tools.get("plan_progress").execute("progress", {
+      steps: [
+        { title: "Implement", status: "completed" },
+        { title: "Verify", status: "completed" },
+      ],
+    });
+    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write"]);
+
+    h.setHostMode({ pluginId: "picode-plan@local", modeId: "plan" });
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write", "plan_submit", "plan_progress"]);
+  });
+
+  it("keeps a fresh session free of plan tools outside Plan mode", async () => {
+    const h = createMockHarness();
+    h.setHostMode({ pluginId: "picode-plan@local", modeId: "plan" });
+    h.setHostMode(null);
+    await h.emit("session_start", {});
+    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write"]);
+  });
+});
+
+describe("picode-plan tool exposure edge cases", () => {
+  it("preserves unrelated tools and treats an empty loadout as a real loadout", async () => {
+    const h = createMockHarness({ initialActiveTools: ["read", "bash", "mcp__server__tool"] });
+    h.setHostMode({ pluginId: "picode-plan@local", modeId: "plan" });
+    assert.deepEqual(h.activeTools(), ["read", "bash", "mcp__server__tool", "plan_submit", "plan_progress"]);
+    h.setHostMode(null);
+    assert.deepEqual(h.activeTools(), ["read", "bash", "mcp__server__tool"]);
+
+    // A host that really resolved an empty loadout must still offer the plan tools in Plan mode.
+    const empty = createMockHarness({ initialActiveTools: [] });
+    empty.setHostMode({ pluginId: "picode-plan@local", modeId: "plan" });
+    assert.deepEqual(empty.activeTools(), ["plan_submit", "plan_progress"]);
+    await empty.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    assert.deepEqual(empty.activeTools(), ["plan_submit", "plan_progress"]);
+    empty.setHostMode(null);
+    assert.deepEqual(empty.activeTools(), []);
+  });
+
+  it("does not write a tool loadout when an empty loadout needs no plan tools", async () => {
+    const h = createMockHarness({ initialActiveTools: [] });
+    await h.emit("session_start", {});
+    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    assert.deepEqual(h.activeTools(), []);
+    assert.equal(h.activeToolWrites.length, 0);
+  });
+
+  it("does not write the tool loadout again when nothing changed", async () => {
+    const h = createMockHarness({ initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" } });
+    await h.emit("session_start", {});
+    const writes = h.activeToolWrites.length;
+    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    await h.emit("session_tree", {});
+    assert.equal(h.activeToolWrites.length, writes);
+  });
+
+  it("drops both tools when Plan mode closes while the submitted plan is still pending", async () => {
+    const h = createMockHarness({ initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" } });
+    await h.emit("session_start", {});
+    await h.tools.get("plan_submit").execute("submit", {
+      title: "Pending plan",
+      markdown: "# Pending plan",
+      steps: [{ title: "Step one" }],
+    });
+    h.setHostMode(null);
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write"]);
+  });
+
+  it("does not expose plan_progress for an approved plan without steps", async () => {
+    const h = createMockHarness({ initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" } });
+    await h.emit("session_start", {});
+    await h.tools.get("plan_submit").execute("submit", { title: "No steps", markdown: "# No steps" });
+    const approved = await h.callHandlers.get("approve")({ planId: h.currentPlanId(), revision: 1 });
+    assert.equal(approved.exitedPlanMode, true);
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write"]);
+  });
+
+  it("restores plan_progress on session_tree when the approved plan still has unfinished steps", async () => {
+    const first = createMockHarness({ initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" } });
+    await first.emit("session_start", {});
+    await first.tools.get("plan_submit").execute("submit", {
+      title: "Restore me",
+      markdown: "# Restore me",
+      steps: [{ title: "Step one" }],
+    });
+    await first.callHandlers.get("approve")({ planId: first.currentPlanId(), revision: 1 });
+    assert.deepEqual(first.activeTools(), ["read", "bash", "edit", "write", "plan_progress"]);
+
+    const restored = createMockHarness({ branchEntries: [...first.appendedEntries] });
+    assert.deepEqual(restored.activeTools(), ["read", "bash", "edit", "write"]);
+    await restored.emit("session_tree", {});
+    assert.deepEqual(restored.activeTools(), ["read", "bash", "edit", "write", "plan_progress"]);
+  });
+});
+
+describe("picode-plan tool exposure under host filtering", () => {
+  it("stops retrying when the host drops plan tools from the loadout", async () => {
+    const h = createMockHarness({
+      initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" },
+      droppedToolNames: ["plan_submit", "plan_progress"],
+    });
+    await h.emit("session_start", {});
+    const writes = h.activeToolWrites.length;
+    assert.equal(writes, 1);
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write"]);
+
+    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    await h.emit("session_tree", {});
+    assert.equal(h.activeToolWrites.length, writes);
+    assert.deepEqual(h.activeTools(), ["read", "bash", "edit", "write"]);
+  });
+
+  it("retries after the requirement changes even if the host filtered the previous attempt", async () => {
+    const h = createMockHarness({
+      initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" },
+      droppedToolNames: ["plan_submit", "plan_progress"],
+    });
+    await h.emit("session_start", {});
+    assert.equal(h.activeToolWrites.length, 1);
+
+    h.setHostMode(null);
+    assert.equal(h.activeToolWrites.length, 1);
+
+    h.setHostMode({ pluginId: "picode-plan@local", modeId: "plan" });
+    assert.equal(h.activeToolWrites.length, 2);
+    assert.deepEqual(h.activeToolWrites[1], ["read", "bash", "edit", "write", "plan_submit", "plan_progress"]);
+  });
+});
+
+describe("picode-plan plan submission loop control", () => {
   it("terminates the agent loop immediately on plan_submit, blocks trailing same-turn tool calls, resets on before_agent_start, and settles hold on manual mode exit", async () => {
     const h = createMockHarness({
       initialActiveMode: { pluginId: "picode-plan@local", modeId: "plan" },
@@ -456,6 +738,7 @@ describe("picode-plan extension lifecycle", () => {
     const submitTool = h.tools.get("plan_submit");
     assert.ok(submitTool);
     assert.equal(submitTool.executionMode, "sequential");
+    assert.equal(submitTool.defaultActive, false);
 
     // Before submission, tool_call is allowed
     assert.equal(await h.emit("tool_call", { toolName: "read" }), undefined);
@@ -493,21 +776,25 @@ describe("picode-plan extension lifecycle", () => {
     assert.equal(submitRes2.terminate, true);
     assert.equal((await h.emit("tool_call", { toolName: "grep" }))?.block, true);
 
-    await h.callHandlers.get("requestChanges")({
+    const changesResult = await h.callHandlers.get("requestChanges")({
+      planId: h.currentPlanId(),
       revision: 2,
       feedbackMarkdown: "Add migration rollback step.",
     });
-    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    assert.equal(changesResult.ok, true);
+    // requestChanges resets the per-turn flag right away, without waiting for another turn
     assert.equal(await h.emit("tool_call", { toolName: "read" }), undefined);
 
+    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
     await submitTool.execute("tc-stop-3", {
       title: "Stop Loop Plan v3",
       markdown: "# Stop Loop Plan v3",
     });
     assert.equal((await h.emit("tool_call", { toolName: "grep" }))?.terminate, true);
 
-    await h.callHandlers.get("approve")({ revision: 3 });
-    await h.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+    const approveResult = await h.callHandlers.get("approve")({ planId: h.currentPlanId(), revision: 3 });
+    assert.equal(approveResult.ok, true);
+    // approve resets the per-turn flag right away, without waiting for another turn
     assert.equal(await h.emit("tool_call", { toolName: "edit" }), undefined);
   });
 });

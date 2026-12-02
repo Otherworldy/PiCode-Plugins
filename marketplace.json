@@ -1,17 +1,18 @@
 {
   "name": "picode-plugins-official",
-  "description": "Official PiCode native plugins marketplace: Plan Mode, UI Design, Workspace Memory, Background Processes, and Ask Me.",
+  "description": "Official PiCode native plugins marketplace: Plan Mode, UI Design, Workspace Memory, Background Processes, Ask Me, and Orchestrator.",
   "featured": [
     "picode-plan",
     "picode-ui-design",
     "picode-memory",
     "picode-process",
-    "picode-ask-me"
+    "picode-ask-me",
+    "picode-orchestrator"
   ],
   "plugins": [
     {
       "name": "picode-plan",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "displayName": "Plan Mode",
       "displayName_i18n": {
         "en-US": "Plan Mode",
@@ -38,13 +39,13 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-plan-v0.3.0/picode-plan-0.3.0.zip",
-        "sha256": "7b37bd1a1f389093d753640f5d4e8128deedd0a1bb94c82cbdb3d66ddc29820c"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-plan-v0.4.0/picode-plan-0.4.0.zip",
+        "sha256": "da407627d3b1a512c2ac01516b0e57ed3d9ea7f8a584a9f5a57bbd4538db48a3"
       }
     },
     {
       "name": "picode-ui-design",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "displayName": "UI Design",
       "displayName_i18n": {
         "en-US": "UI Design",
@@ -73,8 +74,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ui-design-v0.2.0/picode-ui-design-0.2.0.zip",
-        "sha256": "c8d238e496281902a53e402e0be8bb22e112b517bc0efbce7e76ac7c78720c3a"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ui-design-v0.2.1/picode-ui-design-0.2.1.zip",
+        "sha256": "60f1acfe97a028d59b0d0afab358858f4d5d946c6ee72b27c26858f351fa510d"
       }
     },
     {
@@ -112,7 +113,7 @@
     },
     {
       "name": "picode-process",
-      "version": "0.1.0",
+      "version": "0.2.1",
       "displayName": "Background Processes",
       "displayName_i18n": {
         "en-US": "Background Processes",
@@ -139,8 +140,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-process-v0.1.0/picode-process-0.1.0.zip",
-        "sha256": "d7591f1114b7ed93f36b67fbe395a92f850a5f3e1c62657aadb6e65376dbd510"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-process-v0.2.1/picode-process-0.2.1.zip",
+        "sha256": "41dc7b8bfc86350c4d146373a067a932e3ac5f7ac473c26de85d554b7274db91"
       }
     },
     {
@@ -175,6 +176,38 @@
         "type": "zip",
         "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ask-me-v0.3.0/picode-ask-me-0.3.0.zip",
         "sha256": "eae9aee21dd2ac678262302f38425f955f2e0feb3fe14ea491686b93d1623bcf"
+      }
+    },
+    {
+      "name": "picode-orchestrator",
+      "version": "0.1.0",
+      "displayName": "Orchestrator",
+      "displayName_i18n": {
+        "en-US": "Orchestrator",
+        "zh-CN": "模型编排"
+      },
+      "description": "Coordinate planner, executor, and review models in one session with stage-aware routing and handoff tracking.",
+      "description_i18n": {
+        "en-US": "Coordinate planner, executor, and review models in one session with stage-aware routing and handoff tracking.",
+        "zh-CN": "在同一会话中按阶段路由规划、实施与验收模型，并跟踪跨阶段交接。"
+      },
+      "category": "productivity",
+      "tags": [
+        "picode-plugin",
+        "orchestration",
+        "virtual-model",
+        "pi-extension"
+      ],
+      "author": {
+        "name": "PiCode",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins"
+      },
+      "homepage": "https://github.com/Otherworldy/PiCode-Plugins/tree/main/plugins/picode-orchestrator",
+      "source": {
+        "source": "url",
+        "type": "zip",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-orchestrator-v0.1.0/picode-orchestrator-0.1.0.zip",
+        "sha256": "438f2584d6262346a0d6d8b46ed8113310fb22bc7ee789ed3ce81c9b41a3a27f"
       }
     }
   ]

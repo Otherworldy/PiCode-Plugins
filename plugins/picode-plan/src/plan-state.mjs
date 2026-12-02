@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+
 export const PLAN_ENTRY_TYPE = "picode-plan";
 export const PLAN_MODE_ID = "plan";
 export const PLAN_REVIEW_SURFACE_ID = "plan-review";
@@ -6,8 +8,10 @@ export const PLAN_TODO_DRAWER_SURFACE_ID = "plan-todo-drawer";
 
 export const VALID_STEP_STATUSES = new Set(["pending", "in_progress", "completed"]);
 
-export function createInitialPlanState() {
+export function createInitialPlanState(sessionId = "") {
   return {
+    sessionId,
+    planId: "",
     status: "idle",
     revision: 0,
     title: "",
@@ -71,6 +75,7 @@ export function submitPlan(state, input, now = Date.now()) {
   return {
     ...state,
     status: "pending",
+    planId: randomUUID(),
     revision: state.revision + 1,
     title,
     previousMarkdown: state.revision > 0 ? state.markdown : "",
@@ -147,7 +152,9 @@ export function dismissPlan(state, now = Date.now()) {
 
 export function serializePlanEntry(state) {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
+    sessionId: state.sessionId,
+    planId: state.planId,
     status: state.status,
     revision: state.revision,
     title: state.title,
@@ -160,15 +167,30 @@ export function serializePlanEntry(state) {
   };
 }
 
-export function restorePlanStateFromBranch(entries) {
+export function restorePlanStateFromBranch(entries, expectedSessionId = "", { allowLegacy = true } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) return null;
   let latest = null;
+  let hasTaggedEntry = false;
   for (const entry of entries) {
     if (!entry || typeof entry !== "object") continue;
     if (entry.customType !== PLAN_ENTRY_TYPE) continue;
     const data = entry.data && typeof entry.data === "object" ? entry.data : null;
     if (!data) continue;
+    const entrySessionId = typeof data.sessionId === "string" ? data.sessionId : "";
+    // A copied branch with tagged history must not fall back to an older unowned plan.
+    if (entrySessionId && expectedSessionId) {
+      if (!hasTaggedEntry) latest = null;
+      hasTaggedEntry = true;
+      if (entrySessionId !== expectedSessionId) continue;
+    } else if (!entrySessionId && (!allowLegacy || hasTaggedEntry)) {
+      continue;
+    }
     latest = {
+      sessionId: entrySessionId || expectedSessionId,
+      planId: typeof data.planId === "string" && data.planId ? data.planId :
+        data.revision > 0 ? createHash("sha256")
+          .update(JSON.stringify([expectedSessionId, data.revision, data.title, data.markdown, data.previousMarkdown]))
+          .digest("hex") : "",
       status: typeof data.status === "string" ? data.status : "idle",
       revision: typeof data.revision === "number" && Number.isFinite(data.revision) ? data.revision : 0,
       title: typeof data.title === "string" ? data.title : "",
@@ -188,6 +210,7 @@ export function buildPlanReviewState(state, { modeActive = false } = {}) {
   return {
     status: state.status,
     revision: state.revision,
+    planId: state.planId,
     title: state.title,
     markdown: state.markdown,
     previousMarkdown: state.previousMarkdown,

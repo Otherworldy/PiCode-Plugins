@@ -18,11 +18,24 @@ describe("picode-process manifest", () => {
 
     const slots = manifest.contributions.entries.map((entry) => entry.slot);
     assert.deepEqual(slots, [
-      "session.row.badge",
       "session.composer.toolbar",
       "session.capsule.section",
+      "session.capsule.badge",
       "workspace.sidePane.tab",
     ]);
+    assert.equal(slots.includes("session.row.badge"), false);
+
+    const sectionEntry = manifest.contributions.entries.find((e) => e.id === "capsule-section");
+    assert.equal(sectionEntry.view.type, "collapsible");
+    assert.equal(sectionEntry.view.variant, "section");
+    assert.equal(sectionEntry.view.when?.$bind, "hasRunning");
+    assert.equal(sectionEntry.view.body?.type, "list");
+    assert.equal(sectionEntry.view.body?.each?.$bind, "processes");
+
+    const capsuleBadge = manifest.contributions.entries.find((e) => e.id === "capsule-badge");
+    assert.equal(capsuleBadge.badge?.$bind, "badge");
+    assert.equal(capsuleBadge.view?.type, "badge");
+    assert.equal(capsuleBadge.targetSurfaceId, "process-logs");
 
     const logsEntry = manifest.contributions.entries.find((e) => e.id === "process-logs");
     assert.ok(logsEntry);
@@ -37,7 +50,9 @@ describe("picode-process manifest", () => {
     assert.equal(serialized.includes("mcpServers"), false);
     assert.ok(manifest.displayNameI18n?.["zh-CN"]);
     assert.ok(manifest.descriptionI18n?.["zh-CN"]);
-    assert.equal(manifest.toolLabels?.process_start?.titleI18n?.["zh-CN"], "启动进程");
+    assert.deepEqual(Object.keys(manifest.toolLabels ?? {}), ["process"]);
+    assert.equal(manifest.toolLabels?.process?.titleI18n?.["zh-CN"], "进程");
+    assert.equal(manifest.toolLabels?.process?.titleI18n?.["en-US"], "Process");
     for (const entry of manifest.contributions.entries) {
       assert.ok(entry.titleI18n?.["zh-CN"], `${entry.id} missing zh-CN titleI18n`);
     }

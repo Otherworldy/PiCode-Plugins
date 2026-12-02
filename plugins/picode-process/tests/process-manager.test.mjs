@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createProcessManager, resolveProcessShell } from "../src/process-manager.mjs";
 
+const bashSpec = resolveProcessShell();
+const NO_BASH = bashSpec.dialect === "system" ? "bash is unavailable" : false;
+
 describe("process-manager", () => {
   it("prefers Git Bash on Windows and bash on POSIX before falling back", () => {
     const winGitBash = resolveProcessShell({
@@ -41,7 +44,7 @@ describe("process-manager", () => {
     assert.deepEqual(posixBash.args, ["-c"]);
   });
 
-  it("executes bash loop syntax directly, streams chunks, reads tail, and stops cleanly", async (t) => {
+  it("executes bash loop syntax directly, streams chunks, reads tail, and stops cleanly", { skip: NO_BASH }, async (t) => {
     const chunks = [];
     let changeCount = 0;
     const manager = createProcessManager({
@@ -93,5 +96,67 @@ describe("process-manager", () => {
     const cleared = manager.clearFinished();
     assert.equal(cleared.removed, 2);
     assert.deepEqual(manager.list("all"), []);
+  });
+
+  it("finalizes when the shell exits while a background child keeps stdio open", { skip: NO_BASH }, async (t) => {
+    const manager = createProcessManager({});
+    t.after(async () => {
+      await manager.disposeAll();
+    });
+
+    const proc = manager.start({ name: "orphan", command: "sleep 3 & echo orphan-started" });
+    const deadline = Date.now() + 5000;
+    while (manager.list("running").some((p) => p.id === proc.id) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    const row = manager.list("all").find((p) => p.id === proc.id);
+    assert.equal(row?.status, "completed");
+    assert.equal(row?.running, false);
+    assert.ok(manager.output(proc.id, 10)?.text.includes("orphan-started"));
+  });
+
+  it("stop settles even when the child tree keeps the shell stdio open", { skip: NO_BASH }, async (t) => {
+    const manager = createProcessManager({});
+    t.after(async () => {
+      await manager.disposeAll();
+    });
+
+    const proc = manager.start({ name: "holder", command: "sleep 30 & wait" });
+    await new Promise((r) => setTimeout(r, 400));
+
+    const startedAt = Date.now();
+    const res = await manager.stop(proc.id);
+    assert.equal(res.ok, true);
+    assert.equal(res.process.running, false);
+    assert.equal(res.process.stopping, false);
+    assert.ok(Date.now() - startedAt < 15000);
+    assert.equal(manager.list("running").length, 0);
+  });
+
+  it("returns alreadyExited for a finished process and dedupes concurrent stops", { skip: NO_BASH }, async (t) => {
+    const manager = createProcessManager({});
+    t.after(async () => {
+      await manager.disposeAll();
+    });
+
+    const quick = manager.start({ name: "quick", command: "echo done" });
+    const deadline = Date.now() + 5000;
+    while (manager.list("running").some((p) => p.id === quick.id) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const again = await manager.stop(quick.id);
+    assert.equal(again.ok, true);
+    assert.equal(again.alreadyExited, true);
+    assert.equal(again.process.running, false);
+
+    const slow = manager.start({ name: "slow", command: "sleep 30 & wait" });
+    await new Promise((r) => setTimeout(r, 400));
+    const [first, second] = await Promise.all([manager.stop(slow.id), manager.stop(slow.id)]);
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    assert.equal(first.process.running, false);
+    assert.equal(second.process.running, false);
+    assert.equal(manager.list("running").length, 0);
   });
 });

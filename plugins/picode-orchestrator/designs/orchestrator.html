@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiCode Orchestrator · 交互原型</title>
+<style>
+:root{color-scheme:dark;--bg:#111316;--panel:#17191d;--card:#1c1f24;--line:#2c3037;--text:#ecedf0;--mute:#a6aab5;--soft:#7f8592;--mint:#acf0cb;--purple:#c6b5ff;--ff:Inter,"Segoe UI","Microsoft YaHei",sans-serif;--mono:"Cascadia Code",Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 var(--ff)}button,input,select,textarea{font:inherit}button,select{cursor:pointer}button:disabled,select:disabled{cursor:default;opacity:.48}button:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--mint);outline-offset:3px}button{color:var(--text);background:transparent;border:1px solid transparent;border-radius:7px;padding:6px 10px}.quiet:hover{background:#252830}.strong{background:var(--mint);color:#11251d;font-weight:700}.strong:not(:disabled):hover{background:#c6f8dc}.bordered{border-color:var(--line);background:#1c1e23}.bordered:not(:disabled):hover{background:#252831}.mono{font-family:var(--mono)}.muted{color:var(--mute)}.hidden,[hidden]{display:none!important}
+.frame{height:100dvh;min-height:550px;display:grid;grid-template-rows:53px 1fr}.top{display:flex;align-items:center;gap:14px;padding:0 20px;border-bottom:1px solid var(--line);background:#191b1f}.brand{font-size:15px;font-weight:700;letter-spacing:-.25px;display:flex;gap:10px;align-items:center;white-space:nowrap}.logo{height:23px;width:23px;border-radius:6px;background:#353142;color:#d6c7ff;display:grid;place-items:center;font-family:var(--mono);font-size:13px}.crumb{color:var(--mute);border-left:1px solid #393c43;padding-left:14px;font-size:12px}.preview{margin-left:auto;font-size:12px;color:#c1c4cf;padding:3px 8px;border:1px solid #3a3e48;border-radius:6px;white-space:nowrap}
+.shell{min-height:0;display:grid;grid-template-columns:196px minmax(0,1fr)}.nav{padding:22px 12px;background:#17191d;border-right:1px solid var(--line)}.nav-head{margin:1px 9px 12px;color:var(--soft);font-size:12px}.nav-row{padding:8px 10px;color:var(--mute);font-size:13px;border-radius:7px}.nav-row.current{background:#292d35;color:var(--text);border:1px solid #353943}.nav-row span{color:var(--purple);margin-right:7px}.main{min-width:0;min-height:0;display:grid;grid-template-rows:auto 1fr auto;position:relative}.mainbar{padding:13px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);min-height:58px}.mainbar h1{margin:0;font-size:14px;font-weight:650}.demo{display:flex;gap:8px;align-items:center;color:var(--mute);font-size:12px}.demo select{max-width:132px;background:#1d2025;color:var(--text);border:1px solid var(--line);padding:5px 6px;border-radius:6px}
+.chat{overflow:auto;scrollbar-color:#3a3e46 transparent;min-height:0;padding:0 22px}.thread{margin:0 auto;max-width:670px;padding:27px 0 24px}.intro{margin-top:8vh}.intro-mark{display:grid;place-items:center;background:#262433;border:1px solid #3f3758;color:var(--purple);width:42px;height:42px;border-radius:12px;font-size:24px}.intro h2{font-size:clamp(21px,4vw,30px);margin:15px 0 3px;letter-spacing:-.045em}.intro p{color:var(--mute);margin:0 0 22px}.example{display:flex;align-items:center;gap:14px;text-align:left;padding:12px 14px;background:#1a1d22;border-color:#32363f}.example:hover{border-color:#77708e}.example span{color:var(--purple);font-size:16px}
+.msg{margin-bottom:20px}.user-msg{background:#262a33;border:1px solid #383c47;border-radius:12px 12px 4px 12px;padding:10px 13px;max-width:88%;width:fit-content;margin-left:auto;white-space:pre-wrap;overflow-wrap:anywhere}.evt{display:flex;gap:11px;align-items:flex-start}.avatar{background:#2d2740;color:var(--purple);border-radius:7px;width:26px;height:26px;flex:0 0 26px;text-align:center;line-height:26px;font-weight:700;font-family:var(--mono);font-size:12px}.avatar.exec{color:var(--mint);background:#21392f}.avatar.system{color:#f6ca85;background:#393024}.evt h3{font-size:12px;margin:2px 0 3px}.evt p{margin:0;color:#c8cad3;overflow-wrap:anywhere}.evt code{font-family:var(--mono);font-size:12px}.evt button{margin-top:8px}
+.composer-wrap{padding:5px 22px 19px;background:var(--bg)}.composer{max-width:670px;margin:auto;border:1px solid #363b46;background:#1c1f25;border-radius:13px;box-shadow:0 7px 24px #0003;padding:10px}.composer textarea{resize:vertical;display:block;width:100%;min-height:54px;max-height:150px;border:0;padding:4px 5px;background:transparent;color:var(--text);outline:none;font-size:14px}.composer textarea::placeholder{color:var(--soft)}.composerbar{border-top:1px solid #30343e;margin-top:6px;padding-top:8px;display:flex;align-items:center;gap:8px}.model-picker{position:relative;flex:none}
+.model-trigger{display:flex;align-items:center;gap:7px;padding:5px 8px;font-size:12px;color:#d4d6df}
+.model-trigger[aria-expanded=true]{background:#252830}
+.model-glyph,.orch-option .option-glyph{color:var(--purple);font-size:15px}
+.chevron{width:6px;height:6px;border-right:1px solid currentColor;border-bottom:1px solid currentColor;transform:translateY(-2px) rotate(45deg);margin-left:3px;color:var(--mute)}
+.model-options{position:absolute;z-index:2;left:0;bottom:calc(100% + 8px);width:238px;max-width:calc(100vw - 48px);padding:6px;background:#21242b;border:1px solid #3a3e48;border-radius:10px;box-shadow:0 10px 24px #0008}
+.option-heading{padding:3px 8px 5px;color:var(--mute);font-size:11px}
+.model-option{width:100%;display:grid;grid-template-columns:17px 1fr auto;gap:8px;align-items:center;text-align:left;padding:6px 8px;font-size:12px}
+.model-option:not(:disabled):hover,.model-option:focus-visible{background:#2d3039}
+.model-option small{display:block;color:var(--mute);font-size:11px;margin-top:1px}
+.option-glyph{color:var(--mute)}
+.selected-mark{visibility:hidden;color:var(--mint)}
+.model-option[aria-pressed=true] .selected-mark{visibility:visible}
+.orch-option{margin-top:4px;border-top-color:#3a3e48}
+.phase{min-width:0;color:var(--purple);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.phase[data-tone=executor],.phase[data-tone=done]{color:var(--mint)}
+.phase[data-tone=warn]{color:#f6ca85}
+.composerbar .send{margin-left:auto;flex:none}.composer-hint{display:block;margin:7px auto 0;max-width:670px;text-align:right;color:var(--soft);font-size:11px}
+.settings-dialog{width:min(478px,calc(100% - 28px));max-height:calc(100dvh - 32px);margin:auto;padding:0;background:var(--panel);color:var(--text);border:1px solid #3a3e48;border-radius:13px;box-shadow:0 18px 65px #000a;overflow:hidden}
+.settings-dialog::backdrop{background:#08090cb0}
+.dialog-shell{max-height:calc(100dvh - 34px);display:flex;flex-direction:column}
+.dialog-head{display:flex;align-items:center;gap:9px;padding:12px 15px 12px 19px;border-bottom:1px solid var(--line);flex:none}
+.dialog-head h2{font-size:15px;margin:0}
+.dialog-icon{color:var(--purple);font-size:20px}
+.dialog-head button{margin-left:auto;color:var(--mute);font-size:18px;padding:2px 8px}
+.dialog-body{padding:17px 19px;overflow:auto;scrollbar-color:#3a3e46 transparent}
+.dialog-footer{padding:11px 19px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px;flex:none}
+.model-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.status{padding:13px;background:#1e2127;border:1px solid #343945;border-radius:10px}.status-head{display:flex;align-items:center;gap:9px;font-weight:700}.dot{width:8px;height:8px;background:#838997;border-radius:50%;flex:none}.status[data-tone=planner] .dot{background:var(--purple);box-shadow:0 0 0 4px #a98af421}.status[data-tone=executor] .dot,.status[data-tone=done] .dot{background:var(--mint);box-shadow:0 0 0 4px #83e8b320}.status[data-tone=warn] .dot{background:#f6ca85;box-shadow:0 0 0 4px #f6ca8520}.status p{margin:6px 0 0;color:var(--mute);font-size:12px}.dialog-section{margin-top:17px}.section-head{display:flex;align-items:center;justify-content:space-between;margin:0 0 8px;font-size:12px;color:#c8cbd4;font-weight:650}.scope{color:var(--soft);font-weight:400}.model{background:#1c1f24;border:1px solid #30343e;border-radius:8px;padding:9px 10px;min-width:0}.model-caption{display:block;font-size:11px;color:var(--mute);margin:0 0 4px}.model-caption b{color:var(--purple);margin-right:5px}.model.exec .model-caption b{color:var(--mint)}.model-name{font-weight:650;font-size:13px}.model select{background:#252831;border:1px solid #373b47;border-radius:6px;padding:5px 6px;color:var(--text);width:100%;margin-top:3px;font-size:12px}.records{list-style:none;padding:0;margin:0}.records li{display:grid;grid-template-columns:15px 1fr auto;gap:7px;padding:8px 0;border-bottom:1px solid #272b33;font-size:12px;align-items:start}.records li:last-child{border:0}.records i{font-style:normal;color:var(--purple)}.records li[data-tone=executor] i,.records li[data-tone=done] i{color:var(--mint)}.records li[data-tone=warn] i{color:#f6ca85}.records time{color:var(--soft);font:11px/1.8 var(--mono)}.empty{font-size:12px;color:var(--soft);margin:0}.metrics{display:flex;gap:8px;margin-top:11px}.metrics span{padding:4px 7px;border:1px solid #343844;border-radius:6px;color:var(--mute);font-size:11px}.metrics b{color:var(--text);font-family:var(--mono)}
+@media(max-width:1100px){.shell{grid-template-columns:146px minmax(0,1fr)}}
+@media(max-width:850px){.nav{display:none}.shell{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:620px){.top{padding:0 13px}.crumb{display:none}.mainbar{padding:10px 12px}.chat,.composer-wrap{padding-left:12px;padding-right:12px}.demo>span{display:none}.intro{margin-top:3vh}}
+@media(max-width:370px){.model-grid{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:no-preference){.msg{animation:appear .18s ease-out}@keyframes appear{from{opacity:.4;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}}
+</style>
+</head>
+<body>
+<div class="frame">
+<header class="top"><div class="brand"><span class="logo" aria-hidden="true">π</span>PiCode</div><span class="crumb mono">atlas-workspace</span><span class="preview">交互原型 · 模拟数据</span></header>
+<div class="shell">
+<nav class="nav" aria-label="工作区示意"><div class="nav-head">当前会话</div><div class="nav-row current"><span aria-hidden="true">◈</span>搜索页维护</div></nav>
+<main class="main">
+<header class="mainbar"><h1>搜索页维护</h1><label class="demo"><span>演示场景</span><select id="scenario" aria-label="演示场景"><option value="normal">正常交接</option><option value="retry">验证失败回交</option><option value="approval">等待计划批准</option><option value="limit">Executor 限流</option></select></label></header>
+<div class="chat" id="chat"><div class="thread" id="thread"><section class="intro" id="intro"><div class="intro-mark" aria-hidden="true">⇄</div><h2>在同一会话中自动交接</h2><p>Planner 勘察和验收，Executor 实施与验证。</p><button class="example" type="button" id="example"><span aria-hidden="true">↳</span>填入示例任务</button></section><div id="messages" aria-live="polite"></div></div></div>
+<div class="composer-wrap">
+  <form class="composer" id="composer">
+    <textarea id="prompt" aria-label="任务消息" placeholder="输入任务…">给搜索结果添加空状态，并补一个测试。</textarea>
+    <div class="composerbar">
+      <div class="model-picker" id="model-picker">
+        <button type="button" class="quiet model-trigger" id="model-trigger" aria-label="模型选择：强模型 · Pro" aria-controls="model-options" aria-expanded="false"><span class="model-glyph" id="model-glyph" aria-hidden="true">◇</span><span id="model-label">强模型 · Pro</span><span class="chevron" aria-hidden="true"></span></button>
+        <div class="model-options" id="model-options" role="group" aria-label="会话模型" hidden>
+          <div class="option-heading">模型</div>
+          <button type="button" class="model-option" data-model="Pro" aria-pressed="true"><span class="option-glyph" aria-hidden="true">◇</span><span>强模型 · Pro</span><span class="selected-mark" aria-hidden="true">✓</span></button>
+          <button type="button" class="model-option" data-model="Flash" aria-pressed="false"><span class="option-glyph" aria-hidden="true">◇</span><span>快速模型 · Flash</span><span class="selected-mark" aria-hidden="true">✓</span></button>
+          <button type="button" class="model-option" data-model="Lite" aria-pressed="false"><span class="option-glyph" aria-hidden="true">◇</span><span>轻量模型 · Lite</span><span class="selected-mark" aria-hidden="true">✓</span></button>
+          <button type="button" class="model-option orch-option" id="open-settings" aria-haspopup="dialog" aria-pressed="false"><span class="option-glyph" aria-hidden="true">⇄</span><span>Orchestrator<small id="option-caption">双模型自动交接</small></span><span class="selected-mark" aria-hidden="true">✓</span></button>
+        </div>
+      </div>
+      <span class="phase" id="phase" role="status" hidden></span>
+      <button class="strong send" id="send" type="submit">发送演示 <span aria-hidden="true">↑</span></button>
+      <button class="bordered send" id="stop" type="button" hidden>停止 <span aria-hidden="true">■</span></button>
+    </div>
+  </form>
+  <small class="composer-hint" id="hint">从模型列表选择 Orchestrator，开启双模型交接。</small>
+</div>
+</main>
+</div>
+</div>
+<dialog class="settings-dialog" id="panel" aria-labelledby="panel-title">
+  <div class="dialog-shell">
+    <header class="dialog-head"><span class="dialog-icon" aria-hidden="true">⇄</span><h2 id="panel-title">Orchestrator</h2><button class="quiet" type="button" id="close" aria-label="关闭弹窗">×</button></header>
+    <div class="dialog-body">
+      <section class="status" id="status"><div class="status-head" role="status"><span class="dot" aria-hidden="true"></span><span id="state-label">编排已关闭</span></div><p id="detail">启用后，新请求由 Planner 先接手。</p></section>
+      <section class="dialog-section" aria-label="模型配置">
+        <h3 class="section-head">模型配置 <span class="scope">仅此会话</span></h3>
+        <div class="model-grid">
+          <div class="model"><p class="model-caption"><b>Planner</b> 勘察与验收</p><div class="model-name" id="planner-model">强模型 · Pro</div></div>
+          <div class="model exec"><label for="executor" class="model-caption"><b>Executor</b> 实施与验证</label><select id="executor"><option value="">选择已配置的模型</option><option value="Pro">强模型 · Pro</option><option value="Flash">快速模型 · Flash</option><option value="Lite">轻量模型 · Lite</option></select></div>
+        </div>
+      </section>
+      <section class="dialog-section" id="activity" aria-label="本轮交接" hidden>
+        <h3 class="section-head">本轮交接</h3>
+        <p class="empty" id="empty">发送任务后，这里会显示交接记录。</p><ol class="records" id="records"></ol><div class="metrics" id="metrics" hidden aria-label="模拟请求次数"><span>Planner 请求 <b id="p-count">0</b></span><span>Executor 请求 <b id="e-count">0</b></span></div>
+      </section>
+    </div>
+    <footer class="dialog-footer"><button class="quiet" id="dismiss" type="button">取消</button><button class="strong" id="apply" type="button" disabled>在此会话启用</button></footer>
+  </div>
+</dialog>
+<script>
+const $ = (id) => document.getElementById(id);
+const example = '给搜索结果添加空状态，并补一个测试。';
+const labels = {off:'已关闭', ready:'就绪', planner:'规划中 · Planner', executor:'执行中 · Executor', review:'验收中 · Planner', done:'已完成', stopped:'已停止', waiting:'等待计划批准', limited:'Executor 已限流', single:'单模型演示'};
+const modelNames = {Pro:'强模型 · Pro', Flash:'快速模型 · Flash', Lite:'轻量模型 · Lite'};
+const ordinaryModels = [...document.querySelectorAll('[data-model]')];
+let selectedModel = 'Pro';
+let executorModel = '';
+let enabled = false;
+let stage = 'off';
+let busy = false;
+let hasChanges = false;
+let runId = 0;
+let pending;
+let approvalButton;
+let startTime;
+let requests = {planner:0,executor:0};
+
+function setStage(next, detail, tone = next) {
+  stage = next;
+  $('state-label').textContent = next === 'off' ? '编排已关闭' : labels[next];
+  $('detail').textContent = detail;
+  $('status').dataset.tone = tone;
+  const modelLabel = enabled ? 'Orchestrator' : modelNames[selectedModel];
+  $('model-label').textContent = modelLabel;
+  $('model-trigger').setAttribute('aria-label', `模型选择：${modelLabel}`);
+  $('model-glyph').textContent = enabled ? '⇄' : '◇';
+  $('phase').hidden = !enabled || next === 'ready';
+  $('phase').textContent = enabled ? labels[next] : '';
+  $('phase').dataset.tone = tone;
+  $('option-caption').textContent = enabled ? '配置与交接记录' : '双模型自动交接';
+  $('open-settings').setAttribute('aria-pressed', String(enabled));
+  for (const button of ordinaryModels) {
+    button.disabled = busy;
+    button.setAttribute('aria-pressed', String(!enabled && button.dataset.model === selectedModel));
+  }
+  $('hint').textContent = busy ? '停止后，已执行的改动仍会保留。' : enabled ? '下次发送由 Planner 先接手。' : '从模型列表选择 Orchestrator，开启双模型交接。';
+  const active = document.activeElement;
+  $('send').hidden = busy;
+  $('stop').hidden = !busy;
+  if (busy && active === $('send')) $('stop').focus();
+  if (!busy && active === $('stop')) $('send').focus();
+  $('scenario').disabled = busy;
+  $('executor').disabled = busy;
+  $('activity').hidden = !enabled && !$('records').childElementCount;
+  updateDialogActions();
+}
+function updateDialogActions() {
+  const executor = $('executor').value;
+  const dirty = executor !== executorModel;
+  $('apply').disabled = !busy && (!executor || executor === selectedModel);
+  $('apply').textContent = busy || (enabled && !dirty) ? '完成' : enabled ? '保存设置' : '在此会话启用';
+  $('dismiss').hidden = busy || (enabled && !dirty);
+}
+function showModelOptions(open) {
+  $('model-options').hidden = !open;
+  $('model-trigger').setAttribute('aria-expanded', String(open));
+  if (open) {
+    const selectedOption = enabled ? $('open-settings') : ordinaryModels.find(button => button.dataset.model === selectedModel);
+    (selectedOption.disabled ? $('open-settings') : selectedOption).focus();
+  }
+}
+function openSettings() {
+  showModelOptions(false);
+  $('planner-model').textContent = modelNames[selectedModel];
+  for (const option of $('executor').options) option.disabled = option.value === selectedModel;
+  $('executor').value = executorModel !== selectedModel ? executorModel : '';
+  updateDialogActions();
+  $('panel').showModal();
+}
+function later(ms, action) {
+  const id = runId;
+  clearTimeout(pending);
+  pending = setTimeout(() => { if (busy && id === runId) action(); }, ms);
+}
+function record(text, tone) {
+  const li = document.createElement('li');
+  li.dataset.tone = tone;
+  const mark = document.createElement('i');
+  mark.setAttribute('aria-hidden', 'true');
+  mark.textContent = tone === 'warn' ? '!' : tone === 'done' ? '✓' : '↳';
+  const message = document.createElement('span');
+  message.textContent = text;
+  const at = document.createElement('time');
+  at.textContent = `+${Math.floor((Date.now() - startTime) / 1000)}s`;
+  li.append(mark, message, at);
+  $('records').append(li);
+  $('empty').hidden = true;
+}
+function request(role) {
+  requests[role] += 1;
+  $('p-count').textContent = requests.planner;
+  $('e-count').textContent = requests.executor;
+  $('metrics').hidden = false;
+}
+function addMessage(role, title, text) {
+  const item = document.createElement('article');
+  item.className = 'msg ' + (role === 'user' ? 'user-msg' : 'evt');
+  if (role === 'user') {
+    item.textContent = text;
+  } else {
+    const avatar = document.createElement('span');
+    avatar.className = `avatar ${role}`;
+    avatar.setAttribute('aria-hidden','true');
+    avatar.textContent = {planner:'P',exec:'E',system:'!'}[role];
+    const body = document.createElement('div');
+    const heading = document.createElement('h3');
+    heading.textContent = title;
+    const message = document.createElement('p');
+    message.textContent = text;
+    body.append(heading, message);
+    item.append(avatar, body);
+  }
+  $('messages').append(item);
+  $('chat').scrollTop = $('chat').scrollHeight;
+  return item.lastElementChild;
+}
+function start(text) {
+  runId += 1;
+  startTime = Date.now();
+  busy = true;
+  hasChanges = false;
+  requests = {planner:0,executor:0};
+  $('records').replaceChildren();
+  $('empty').hidden = false;
+  $('metrics').hidden = true;
+  $('intro').hidden = true;
+  addMessage('user', '', text);
+  const scenario = $('scenario').value;
+  if (!enabled) {
+    setStage('single', '当前会话模型处理中。', 'planner');
+    later(1100, () => {
+      busy = false;
+      addMessage('planner', modelNames[selectedModel], '本轮使用当前模型完成演示。');
+      setStage('off', '启用后，新请求由 Planner 先接手。');
+    });
+    return;
+  }
+  request('planner');
+  setStage('planner', '检查搜索页与测试入口。', 'planner');
+  record('Planner 接手并只读勘察', 'planner');
+  later(1500, () => {
+    addMessage('planner', `Planner · ${selectedModel}`, '空列表使用现有 EmptyState 组件，保留加载和错误分支，新增一条空结果测试。');
+    if (scenario === 'approval') { waitForApproval(); return; }
+    execute(scenario);
+  });
+}
+function waitForApproval() {
+  setStage('waiting', '由 Plan Mode 审阅，批准后交给 Executor。', 'warn');
+  record('等待用户批准计划', 'warn');
+  const note = addMessage('system', 'Plan Mode · 模拟审阅', '计划已提交。批准后将沿用同一条会话实施。');
+  const approvalRunId = runId;
+  const approve = document.createElement('button');
+  approvalButton = approve;
+  approve.type = 'button';
+  approve.className = 'bordered';
+  approve.textContent = '模拟批准计划';
+  approve.addEventListener('click', () => {
+    if (!busy || stage !== 'waiting' || runId !== approvalRunId) return;
+    approve.disabled = true;
+    approvalButton = undefined;
+    record('计划获批，已退出只读模式', 'planner');
+    execute('normal');
+  });
+  note.append(approve);
+  $('chat').scrollTop = $('chat').scrollHeight;
+}
+function execute(scenario) {
+  request('executor');
+  const title = `Executor · ${executorModel}`;
+  setStage('executor', '按计划修改搜索页并运行测试。', 'executor');
+  record('Planner → Executor · 开始实施', 'executor');
+  if (scenario === 'limit') {
+    later(1050, () => {
+      busy = false;
+      setStage('limited', '订阅限流。本轮停在实施前，可在调整配置后重新发送。', 'warn');
+      record('Executor 限流，任务停在实施前', 'warn');
+      addMessage('system', 'Executor 暂时不可用', '模型返回限流错误。尚未写入文件。');
+    });
+    return;
+  }
+  later(1250, () => {
+    hasChanges = true;
+    addMessage('exec', title, '已修改 SearchResults.tsx，新增空列表测试。正在运行验证。');
+    later(1700, () => {
+      if (scenario === 'retry') {
+        request('executor');
+        addMessage('exec', title, '测试重试后仍失败，测试夹具未覆盖现有的分页行为。');
+        planAgain();
+        return;
+      }
+      addMessage('exec', title, '搜索页测试全部通过，交回变更和验证结果。');
+      review();
+    });
+  });
+}
+function planAgain() {
+  request('planner');
+  setStage('planner', '同一项验证重试后仍失败，正在修订实施范围。', 'planner');
+  record('Executor → Planner · 验证重试仍失败', 'warn');
+  later(1800, () => {
+    addMessage('planner', `Planner · ${selectedModel}`, '保留分页契约。测试中显式提供空页和总数，重新跑搜索页测试。');
+    execute('normal');
+  });
+}
+function review() {
+  request('planner');
+  setStage('review', '复核变更和测试结果。', 'planner');
+  record('Executor → Planner · 提交验收', 'planner');
+  later(1600, () => {
+    busy = false;
+    setStage('done', '已验收。下个请求仍从 Planner 开始。', 'done');
+    record('Planner 验收完成', 'done');
+    addMessage('planner', 'Planner · 验收完成', '搜索结果为空时会显示空状态。已确认加载和错误分支保持原样，新增测试通过。');
+  });
+}
+$('model-trigger').addEventListener('click', () => showModelOptions($('model-options').hidden));
+$('model-picker').addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || $('model-options').hidden) return;
+  event.preventDefault();
+  showModelOptions(false);
+  $('model-trigger').focus();
+});
+$('model-picker').addEventListener('focusout', event => {
+  if (!$('model-picker').contains(event.relatedTarget)) showModelOptions(false);
+});
+document.addEventListener('click', event => {
+  if (!$('model-picker').contains(event.target)) showModelOptions(false);
+});
+for (const button of ordinaryModels) {
+  button.addEventListener('click', () => {
+    if (busy) return;
+    selectedModel = button.dataset.model;
+    enabled = false;
+    setStage('off', '启用后，新请求由 Planner 先接手。');
+    showModelOptions(false);
+    $('model-trigger').focus();
+  });
+}
+$('open-settings').addEventListener('click', openSettings);
+$('executor').addEventListener('change', updateDialogActions);
+$('apply').addEventListener('click', () => {
+  if (!busy) {
+    const executor = $('executor').value;
+    if (!executor || executor === selectedModel) return;
+    executorModel = executor;
+    if (!enabled) {
+      enabled = true;
+      setStage('ready', '下一条消息由 Planner 接手。', 'planner');
+    }
+  }
+  $('panel').close();
+});
+$('close').addEventListener('click', () => $('panel').close());
+$('dismiss').addEventListener('click', () => $('panel').close());
+$('panel').addEventListener('click', event => {
+  if (event.target === $('panel')) $('panel').close();
+});
+$('panel').addEventListener('close', () => $('model-trigger').focus());
+$('example').addEventListener('click', () => { $('prompt').value = example; $('prompt').focus(); });
+$('composer').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const text = $('prompt').value.trim();
+  if (!busy && text) start(text);
+});
+$('stop').addEventListener('click', () => {
+  if (!busy) return;
+  runId += 1;
+  clearTimeout(pending);
+  busy = false;
+  if (approvalButton) {
+    approvalButton.disabled = true;
+    approvalButton = undefined;
+  }
+  const detail = hasChanges ? '已有改动保留，尚未验收。下一条消息将重新规划。' : '本轮已结束，待交接阶段已取消。';
+  setStage('stopped', detail, 'warn');
+  if (enabled) record('用户停止 · 已取消后续交接', 'warn');
+  addMessage('system', `${labels[stage]}`, detail);
+  $('send').focus();
+});
+</script>
+</body>
+</html>

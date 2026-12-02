@@ -17,6 +17,9 @@ function formatDisplayTitle(row) {
   return `${name}: ${command}`;
 }
 
+const PROCESS_ACTIONS = ["start", "list", "output", "stop"];
+const STATUS_FILTERS = ["all", "running", "exited"];
+
 const STATUS_I18N: Record<string, { "en-US": string; "zh-CN": string }> = {
   running: { "en-US": "running", "zh-CN": "运行中" },
   terminating: { "en-US": "stopping", "zh-CN": "正在停止" },
@@ -41,8 +44,7 @@ export function createProcessesExtension(options = {}) {
     const gui = readGuiHandle(pi);
     let activeProcessId = null;
 
-    const publishAll = () => {
-      if (!gui) return;
+    const publishSnapshot = () => {
       const rawRows = manager.list("all");
       const rawRunning = rawRows.filter((r) => r.running);
       if (!activeProcessId || !rawRows.some((r) => r.id === activeProcessId)) {
@@ -90,8 +92,18 @@ export function createProcessesExtension(options = {}) {
           },
         },
         activeRunning: Boolean(activeRow?.running),
+        activeStopping: Boolean(activeRow?.stopping),
         processes: rows,
       });
+    };
+
+    const publishAll = () => {
+      if (!gui) return;
+      try {
+        publishSnapshot();
+      } catch {
+        // GUI surface may already be torn down (shutdown finalization).
+      }
     };
 
     const manager = createProcessManager({
@@ -125,85 +137,104 @@ export function createProcessesExtension(options = {}) {
       });
     }
 
+    const textResult = (text, details) => ({ content: [{ type: "text", text }], details });
+    const errorResult = (text) => ({ content: [{ type: "text", text }], isError: true });
+    const readString = (params, key) =>
+      typeof params?.[key] === "string" ? params[key].trim() : "";
+
+    // Provider-friendly string enums: `Type.Union`/`Type.Literal` emits anyOf/const,
+    // which Google's API rejects.
+    const stringEnum = (values, description) =>
+      Type.Unsafe({ type: "string", enum: values, description });
+
     pi.registerTool({
-      name: "process_start",
-      label: "Start Background Process",
+      name: "process",
+      label: "Process",
       description:
-        "Start a long-running background shell command (preferring bash / Git Bash on Windows) and stream its output logs.",
+        "Manage background shell processes in this session: start a long-running command, list processes, read recent output, and stop them.",
+      promptSnippet:
+        "Manage background shell processes: action start runs a long-running command, list shows processes, output reads recent logs, stop terminates one.",
+      promptGuidelines: [
+        "process tool: use action start for long-running commands (dev servers, watchers, builds) instead of shell background patterns like &, nohup, or setsid; run action list first when a duplicate would be noisy.",
+        "process tool: action start returns immediately - keep working instead of sleeping; use action output when you need progress, and action stop to clean up.",
+      ],
       parameters: Type.Object({
-        command: Type.String({ description: "Bash shell command to execute in the background" }),
-        name: Type.Optional(Type.String({ description: "Short human-readable label" })),
-        cwd: Type.Optional(Type.String({ description: "Optional working directory" })),
+        action: stringEnum(PROCESS_ACTIONS, "Operation to perform."),
+        command: Type.Optional(
+          Type.String({ description: "Shell command to run. Required for start." }),
+        ),
+        name: Type.Optional(
+          Type.String({ description: "Short human-readable label. Only for start." }),
+        ),
+        cwd: Type.Optional(
+          Type.String({ description: "Working directory. Only for start." }),
+        ),
+        id: Type.Optional(
+          Type.String({
+            description: "Process id from start or list. Required for output and stop.",
+          }),
+        ),
+        status: Type.Optional(
+          stringEnum(["all", "running", "exited"], "Status filter. Only for list; defaults to all."),
+        ),
+        tailLines: Type.Optional(
+          Type.Number({
+            description: "Maximum trailing lines. Only for output; defaults to 200.",
+          }),
+        ),
       }),
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-        const row = manager.start({
-          command: params.command,
-          name: params.name,
-          cwd: params.cwd ?? ctx?.cwd,
-        });
-        activeProcessId = row.id;
-        publishAll();
-        return {
-          content: [{ type: "text", text: `Started background process ${row.id} (${row.name}): ${row.command}` }],
-          details: row,
-        };
-      },
-    });
+        const action = params?.action;
 
-    pi.registerTool({
-      name: "process_list",
-      label: "List Background Processes",
-      description: "List running and completed background processes managed in this session.",
-      parameters: Type.Object({
-        status: Type.Optional(Type.Union([Type.Literal("all"), Type.Literal("running"), Type.Literal("exited")])),
-      }),
-      async execute(_toolCallId, params) {
-        const rows = manager.list(params?.status ?? "all");
-        const text =
-          rows.length === 0
-            ? "No background processes."
-            : rows.map((r) => `${r.id} [${r.status}] ${r.name}: ${r.command}`).join("\n");
-        return { content: [{ type: "text", text }], details: { processes: rows } };
-      },
-    });
-
-    pi.registerTool({
-      name: "process_output",
-      label: "Read Process Output",
-      description: "Read recent stdout/stderr lines of a managed background process.",
-      parameters: Type.Object({
-        id: Type.String({ description: "Process id returned by process_start" }),
-        tailLines: Type.Optional(Type.Number({ description: "Maximum trailing lines (default 200)" })),
-      }),
-      async execute(_toolCallId, params) {
-        const info = manager.output(params.id, params.tailLines);
-        if (!info) {
-          return { content: [{ type: "text", text: `Process ${params.id} not found.` }], isError: true };
+        if (action === "start") {
+          const command = readString(params, "command");
+          if (!command) return errorResult("process start requires command.");
+          const row = manager.start({
+            command,
+            name: readString(params, "name") || undefined,
+            cwd: readString(params, "cwd") || ctx?.cwd,
+          });
+          activeProcessId = row.id;
+          publishAll();
+          return textResult(`Started background process ${row.id} (${row.name}): ${row.command}`, {
+            action,
+            process: row,
+          });
         }
-        return {
-          content: [{ type: "text", text: info.text || `(no output yet; status=${info.status})` }],
-          details: info,
-        };
-      },
-    });
 
-    pi.registerTool({
-      name: "process_stop",
-      label: "Stop Background Process",
-      description: "Stop a running background process without interrupting the agent session.",
-      parameters: Type.Object({
-        id: Type.String({ description: "Process id to terminate" }),
-      }),
-      async execute(_toolCallId, params) {
-        const res = await manager.stop(params.id);
-        publishAll();
-        if (!res.ok) {
-          return { content: [{ type: "text", text: `Process ${params.id} not found.` }], isError: true };
+        if (action === "list") {
+          const status = STATUS_FILTERS.includes(params?.status) ? params.status : "all";
+          const rows = manager.list(status);
+          const text =
+            rows.length === 0
+              ? "No background processes."
+              : rows.map((r) => `${r.id} [${r.status}] ${r.name}: ${r.command}`).join("\n");
+          return textResult(text, { action, processes: rows });
         }
-        return {
-          content: [{ type: "text", text: `Stopped process ${params.id} (${res.process.status}).` }],
-          details: res,
-        };
+
+        if (action === "output") {
+          const id = readString(params, "id");
+          if (!id) return errorResult("process output requires id.");
+          const info = manager.output(id, params?.tailLines);
+          if (!info) return errorResult(`Process ${id} not found.`);
+          return textResult(info.text || `(no output yet; status=${info.status})`, {
+            action,
+            ...info,
+          });
+        }
+
+        if (action === "stop") {
+          const id = readString(params, "id");
+          if (!id) return errorResult("process stop requires id.");
+          const res = await manager.stop(id);
+          publishAll();
+          if (!res.ok) return errorResult(`Process ${id} not found.`);
+          return textResult(`Stopped process ${id} (${res.process.status}).`, { action, ...res });
+        }
+
+        return errorResult(
+          `Unsupported process action: ${String(action)}. Use ${PROCESS_ACTIONS.join(", ")}.`,
+        );
       },
     });
 

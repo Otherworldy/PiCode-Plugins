@@ -22,6 +22,7 @@
 
 2. **Extension Lifecycle (`extensions/ui-design.ts` + `src/ui-design-state.mjs`)**:
    - Authoritative mode state comes from `gui.getActiveMode()` and `gui.onModeChange`.
+   - `ui_design_submit` is registered with `defaultActive: false` and re-synced via `pi.getActiveTools()` / `pi.setActiveTools()` on mode change, `session_start`, `before_agent_start`, and after an approved mode exit: the tool is in the model's loadout **only while UI Design Mode is active**, so unrelated turns never receive UI Design Mode tools. The sync leaves an unresolved (empty) host loadout untouched until a resolved loadout has been seen, preserves unrelated tools, skips redundant writes, and retries after a failed `setActiveTools` call.
    - Restores revision & HTML state from `ctx.sessionManager.getBranch()` custom entries (`customType === "picode-ui-design"`).
    - On `before_agent_start`, manages `event.systemPromptOptions.sections.picode_ui_design` and injects a hidden `custom_message` (`display: false`) turn order while active; resets per-turn `htmlWritten`, `reviewOpened`, and `nudges`.
    - On `tool_result`, marks `htmlWritten = true` for top-level non-error `write`/`edit` under `designs/` `.html`/`.htm`, and marks `reviewOpened = true` on `ui_design_submit`.

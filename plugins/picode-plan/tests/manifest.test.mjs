@@ -84,6 +84,7 @@ describe("picode-plan manifest", () => {
     assert.equal(progress?.view?.type, "collapsible");
     assert.equal(progress?.view?.variant, "section");
     assert.equal(progress?.view?.defaultOpen, true);
+    assert.equal(progress?.view?.persistKey, "plan-progress");
     assert.equal(progress?.view?.when?.$bind, "hasSteps");
     assert.equal(progress?.view?.body?.template?.children?.[0]?.type, "stepGlyph");
     assert.equal(progress?.view?.body?.template?.children?.[1]?.strikethrough?.$bind, "$item.isCompleted");
@@ -121,5 +122,18 @@ describe("picode-plan manifest", () => {
     assert.deepEqual(result.piExtensions, ["extensions/plan.ts"]);
     assert.equal(result.contributions.length, 6);
     assert.deepEqual(Object.keys(result.toolLabels ?? {}).sort(), ["plan_progress", "plan_submit"]);
+  });
+
+  it("ships a review bundle that carries the planId decision protocol", () => {
+    // The review extension rejects decisions without a matching planId, so a stale bundle that only
+    // sends { revision } would silently fail every approve/requestChanges/dismiss decision.
+    const html = readFileSync(join(ROOT, "ui/index.html"), "utf8");
+    const assets = [...html.matchAll(/assets\/[^"']+/g)].map((match) => match[0]);
+    assert.ok(assets.length > 0, "ui/index.html must reference built assets");
+    for (const asset of assets) {
+      assert.equal(existsSync(join(ROOT, "ui", asset)), true, `missing built UI asset ${asset}`);
+    }
+    const bundle = readFileSync(join(ROOT, "ui/assets/plan-review.js"), "utf8");
+    assert.ok(bundle.includes("planId"), "ui/assets/plan-review.js must send planId with review decisions");
   });
 });

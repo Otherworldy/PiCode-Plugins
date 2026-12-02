@@ -1,6 +1,6 @@
 {
   "name": "picode-plan",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "displayName": "Plan Mode",
   "displayNameI18n": {
     "en-US": "Plan Mode",
@@ -176,6 +176,7 @@
           "type": "collapsible",
           "variant": "section",
           "defaultOpen": true,
+          "persistKey": "plan-progress",
           "when": {
             "$bind": "hasSteps",
             "fallback": false

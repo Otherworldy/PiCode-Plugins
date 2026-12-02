@@ -206,6 +206,7 @@ describe("picode-plan UI CSP & packaging", () => {
     const sampleState = {
       status: "pending",
       revision: 1,
+      planId: "fixture-plan-1",
       title: "CSP Verification Plan",
       markdown: [
         "# CSP Verification Plan",
@@ -393,7 +394,7 @@ describe("picode-plan UI CSP & packaging", () => {
         `expected symmetric centering, got leftGap=${layoutMetrics.leftGap}, rightGap=${layoutMetrics.rightGap}`,
       );
 
-      // 2. Click DecisionControl primary Approve button (0 annotations -> calls approve({ revision: 1 }))
+      // 2. Approve with the identity of the plan shown in the viewer.
       const primaryBtn = frame.locator('[data-decision-primary="true"]');
       await primaryBtn.waitFor({ state: "visible" });
       assert.match(await primaryBtn.innerText(), /Approve/);
@@ -403,7 +404,7 @@ describe("picode-plan UI CSP & packaging", () => {
       let calls = await page.evaluate(() => window.__calls);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].method, "approve");
-      assert.deepEqual(calls[0].params, { revision: 1 });
+      assert.deepEqual(calls[0].params, { planId: "fixture-plan-1", revision: 1 });
       let closeEvents = await page.evaluate(() => window.__closeEvents);
       assert.equal(closeEvents.length, 1);
       assert.deepEqual(closeEvents[0], {

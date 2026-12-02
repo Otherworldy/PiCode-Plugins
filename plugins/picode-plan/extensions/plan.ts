@@ -37,11 +37,14 @@ const StepInputSchema = Type.Object({
   status: Type.Optional(StepStatusSchema),
 });
 
+const PLAN_TOOL_NAMES = new Set(["plan_submit", "plan_progress"]);
+
 export function createPlanExtension() {
   return function planExtension(pi: any) {
     const gui = getPluginGui(pi);
-    let state = createInitialPlanState();
+    let state = createInitialPlanState(gui?.sessionId);
     let restoredFromSession = false;
+    let lastToolSyncSignature = "";
     // 标记本轮已提交计划，用于拦截同轮内排队跟在 plan_submit 之后的额外工具调用
     let submittedThisTurn = false;
 
@@ -52,6 +55,39 @@ export function createPlanExtension() {
     };
 
     let modeActive = isOwnPlanMode(gui?.getActiveMode?.());
+
+    // Tools stay registered for the session but only reach the model while the plan workflow
+    // needs them: both in Plan mode, and plan_progress alone while an approved plan is executed.
+    const planToolNamesForState = (): string[] => {
+      if (modeActive) return ["plan_submit", "plan_progress"];
+      const implementingApprovedPlan =
+        state.status === "approved" && state.steps.some((step: { status?: string }) => step.status !== "completed");
+      return implementingApprovedPlan ? ["plan_progress"] : [];
+    };
+
+    const syncPlanTools = () => {
+      if (typeof pi.getActiveTools !== "function" || typeof pi.setActiveTools !== "function") return;
+      const current = pi.getActiveTools();
+      if (!Array.isArray(current)) return;
+      const desired = planToolNamesForState();
+      // An empty list is a valid loadout (every tool disabled), not proof that the host is still
+      // resolving it, so keep syncing: outside Plan mode it is a no-op, inside Plan mode the plan
+      // tools must still be offered or the workflow has no way to start.
+      const signature = `${current.join("\u0000")}|${desired.join("\u0000")}`;
+      if (signature === lastToolSyncSignature) return;
+      const next = [...current.filter((name: string) => !PLAN_TOOL_NAMES.has(name)), ...desired];
+      if (next.length === current.length && next.every((name, index) => name === current[index])) {
+        lastToolSyncSignature = signature;
+        return;
+      }
+      try {
+        pi.setActiveTools(next);
+      } catch {
+        // Keep the last signature untouched so a later turn retries the write.
+        return;
+      }
+      lastToolSyncSignature = signature;
+    };
 
     const publishAll = () => {
       if (!gui) return;
@@ -64,38 +100,47 @@ export function createPlanExtension() {
       pi.appendEntry?.(PLAN_ENTRY_TYPE, serializePlanEntry(state));
     };
 
+    const refreshModeActive = () => {
+      if (typeof gui?.getActiveMode !== "function") return;
+      const next = isOwnPlanMode(gui.getActiveMode());
+      if (next === modeActive) return;
+      modeActive = next;
+      publishAll();
+    };
+
     const restoreFromContext = (ctx: any, force = false) => {
       if (restoredFromSession && !force) return;
       const branch = ctx?.sessionManager?.getBranch?.();
       if (!Array.isArray(branch)) return;
-      const restored = restorePlanStateFromBranch(branch);
+      const sessionId = ctx.sessionManager.getSessionId?.() || gui?.sessionId || "";
+      const restored = restorePlanStateFromBranch(branch, sessionId, {
+        allowLegacy: !ctx.sessionManager.getHeader?.()?.parentSession,
+      });
       restoredFromSession = true;
-      if (restored) {
-        state = restored;
-        publishAll();
+      // 回退到不含计划的分支时，不能沿用旧分支的计划或待审锁。
+      if (state.status === "pending" && restored?.status !== "pending") {
+        gui?.settleReviewHold(PLAN_REVIEW_SURFACE_ID);
       }
+      state = restored ?? createInitialPlanState(sessionId);
+      publishAll();
     };
 
     if (gui) {
-      const parseExpectedRevision = (params: any): number | null =>
-        typeof params?.revision === "number" && Number.isFinite(params.revision)
-          ? params.revision
-          : null;
+      const isCurrentReview = (params: any) => params?.planId === state.planId;
 
       gui.onModeChange((active: boolean, modeId: string | null) => {
-        const nextActive = Boolean(active && modeId === PLAN_MODE_ID);
-        modeActive = nextActive;
-        if (!nextActive && state.status === "pending") {
+        modeActive = Boolean(active && modeId === PLAN_MODE_ID);
+        publishAll();
+        syncPlanTools();
+        submittedThisTurn = false;
+        if (!modeActive && state.status === "pending") {
           // 外部手动退出计划模式时释放审阅挂起，避免会话保持阻塞
-          submittedThisTurn = false;
           gui.settleReviewHold(PLAN_REVIEW_SURFACE_ID);
         }
-        publishAll();
       });
 
       gui.onCall("approve", async (params: any) => {
-        const expectedRevision = parseExpectedRevision(params);
-        if (!canApprovePlan(state, expectedRevision)) {
+        if (!isCurrentReview(params) || !canApprovePlan(state, params?.revision)) {
           return {
             ok: false,
             alreadySettled: true,
@@ -116,6 +161,8 @@ export function createPlanExtension() {
           modeActive = false;
           publishAll();
         }
+        // Keep plan_progress reachable for the implementation even if the host does not echo onModeChange.
+        syncPlanTools();
         pi.sendUserMessage?.(buildApprovalMessage(approvedState, notes));
         return {
           ok: true,
@@ -126,8 +173,7 @@ export function createPlanExtension() {
       });
 
       gui.onCall("requestChanges", async (params: any) => {
-        const expectedRevision = parseExpectedRevision(params);
-        if (!canRequestPlanChanges(state, expectedRevision)) {
+        if (!isCurrentReview(params) || !canRequestPlanChanges(state, params?.revision)) {
           return {
             ok: false,
             alreadySettled: true,
@@ -155,8 +201,8 @@ export function createPlanExtension() {
       });
 
       gui.onCall("dismiss", async (params: any) => {
-        const expectedRevision = parseExpectedRevision(params);
-        if (!canDismissPlan(state, expectedRevision)) {
+        if (!isCurrentReview(params)) return { ok: false, alreadySettled: true };
+        if (!canDismissPlan(state, params?.revision)) {
           // 仅当当前并非待审状态时安全释放 review hold，避免过期 revision 误解除新版本的挂起
           if (state.status !== "pending") {
             gui.settleReviewHold(PLAN_REVIEW_SURFACE_ID);
@@ -181,14 +227,20 @@ export function createPlanExtension() {
       });
     }
 
-    pi.on?.("session_start", (_event: any, ctx: any) => {
+    const restoreCurrentBranch = (_event: any, ctx: any) => {
       submittedThisTurn = false;
       restoreFromContext(ctx, true);
-    });
+      refreshModeActive();
+      syncPlanTools();
+    };
+    pi.on?.("session_start", restoreCurrentBranch);
+    pi.on?.("session_tree", restoreCurrentBranch);
 
     pi.on?.("before_agent_start", (event: any, ctx: any) => {
       submittedThisTurn = false;
       restoreFromContext(ctx, false);
+      refreshModeActive();
+      syncPlanTools();
       const sections = event?.systemPromptOptions?.sections;
       if (!sections || typeof sections !== "object") return;
       if (modeActive) {
@@ -213,6 +265,7 @@ export function createPlanExtension() {
       name: "plan_submit",
       label: "Submit Plan",
       executionMode: "sequential",
+      defaultActive: false,
       description:
         "Submit a Markdown implementation plan and ordered step checklist for user review, then pause for approval or change requests.",
       parameters: Type.Object({
@@ -258,6 +311,7 @@ export function createPlanExtension() {
     pi.registerTool({
       name: "plan_progress",
       label: "Update Plan Progress",
+      defaultActive: false,
       description:
         "Update the ordered implementation steps and statuses displayed in the Plan Progress capsule and Plan Review view.",
       parameters: Type.Object({

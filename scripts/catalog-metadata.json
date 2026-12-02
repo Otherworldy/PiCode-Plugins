@@ -1,12 +1,13 @@
 {
   "name": "picode-plugins-official",
-  "description": "Official PiCode native plugins marketplace: Plan Mode, UI Design, Workspace Memory, Background Processes, and Ask Me.",
+  "description": "Official PiCode native plugins marketplace: Plan Mode, UI Design, Workspace Memory, Background Processes, Ask Me, and Orchestrator.",
   "featured": [
     "picode-plan",
     "picode-ui-design",
     "picode-memory",
     "picode-process",
-    "picode-ask-me"
+    "picode-ask-me",
+    "picode-orchestrator"
   ],
   "author": {
     "name": "PiCode",
@@ -77,6 +78,19 @@
         "zh-CN": "通过 PiCode 原生插件 Host API 发起带选项的结构化澄清提问。"
       },
       "category": "utilities"
+    },
+    "picode-orchestrator": {
+      "displayName": "Orchestrator",
+      "displayName_i18n": {
+        "en-US": "Orchestrator",
+        "zh-CN": "模型编排"
+      },
+      "description": "Coordinate planner, executor, and review models in one session with stage-aware routing and handoff tracking.",
+      "description_i18n": {
+        "en-US": "Coordinate planner, executor, and review models in one session with stage-aware routing and handoff tracking.",
+        "zh-CN": "在同一会话中按阶段路由规划、实施与验收模型，并跟踪跨阶段交接。"
+      },
+      "category": "productivity"
     }
   }
 }

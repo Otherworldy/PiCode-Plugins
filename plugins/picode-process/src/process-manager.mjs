@@ -4,6 +4,7 @@ import { basename, win32 } from "node:path";
 
 const MAX_LOG_CHARS = 64 * 1024;
 const KILL_GRACE_MS = 2500;
+const EXIT_DRAIN_MS = 400;
 
 function pathExists(filePath) {
   try {
@@ -179,12 +180,57 @@ export function createProcessManager(options = {}) {
       cwd: proc.cwd,
       status: proc.status,
       running,
+      stopping: proc.status === "terminating",
       pid: proc.pid ?? null,
       exitCode: proc.exitCode,
       startedAt: proc.startedAt,
       endedAt: proc.endedAt,
       summary: `${proc.name} (${proc.status})`,
     };
+  }
+
+  function releaseStdio(proc) {
+    for (const stream of [proc.child.stdout, proc.child.stderr, proc.child.stdin]) {
+      try {
+        stream?.destroy();
+      } catch {
+        // stream already closed
+      }
+    }
+  }
+
+  /**
+   * 唯一的状态落定入口：子进程可能已退出但其孙进程仍持有 stdio，
+   * 导致 Node 永远不会派发 `close`。这里保证任何路径下状态都会收敛，
+   * 避免 UI 卡在 running/terminating。
+   */
+  function finalize(proc, status, exitCode) {
+    if (proc.done) return false;
+    proc.done = true;
+    if (proc.exitTimer) {
+      clearTimeout(proc.exitTimer);
+      proc.exitTimer = null;
+    }
+    proc.status = status;
+    if (exitCode !== undefined) proc.exitCode = exitCode;
+    proc.endedAt = Date.now();
+    releaseStdio(proc);
+    proc.resolveExited?.();
+    onChange();
+    return true;
+  }
+
+  function scheduleFinalize(proc, status) {
+    if (proc.done || proc.exitTimer) return;
+    proc.exitTimer = setTimeout(() => {
+      proc.exitTimer = null;
+      finalize(proc, status);
+    }, EXIT_DRAIN_MS);
+  }
+
+  function exitStatus(proc, code) {
+    if (proc.status === "terminating") return "killed";
+    return (code ?? proc.exitCode) === 0 ? "completed" : "failed";
   }
 
   function list(statusFilter) {
@@ -246,7 +292,15 @@ export function createProcessManager(options = {}) {
       endedAt: null,
       log: "",
       child,
+      done: false,
+      exitTimer: null,
+      stopPromise: null,
+      resolveExited: null,
+      exited: null,
     };
+    proc.exited = new Promise((resolve) => {
+      proc.resolveExited = resolve;
+    });
     processes.set(id, proc);
     onChange();
 
@@ -254,19 +308,16 @@ export function createProcessManager(options = {}) {
     child.stderr?.on("data", (buf) => appendLog(proc, buf.toString("utf8")));
     child.on("error", (err) => {
       appendLog(proc, `\n[process error] ${err.message}\n`);
-      proc.status = "failed";
-      proc.endedAt = Date.now();
-      onChange();
+      finalize(proc, "failed");
+    });
+    child.on("exit", (code, signal) => {
+      proc.exitCode = code ?? (signal ? 1 : null);
+      proc.resolveExited?.();
+      // 孙进程可能仍持有 stdout/stderr；短暂等待缓冲日志后强制落定。
+      scheduleFinalize(proc, exitStatus(proc, code));
     });
     child.on("close", (code, signal) => {
-      if (proc.status === "terminating") {
-        proc.status = "killed";
-      } else {
-        proc.status = code === 0 ? "completed" : "failed";
-      }
-      proc.exitCode = code ?? (signal ? 1 : null);
-      proc.endedAt = Date.now();
-      onChange();
+      finalize(proc, exitStatus(proc, code), code ?? (signal ? 1 : null));
     });
 
     return snapshotRow(proc);
@@ -285,68 +336,110 @@ export function createProcessManager(options = {}) {
     };
   }
 
-  function forceKillPid(pid) {
-    if (!pid) return;
-    try {
-      if (process.platform === "win32") {
-        spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+  function runTaskkill(pid) {
+    return new Promise((resolve) => {
+      let killer;
+      try {
+        killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
           stdio: "ignore",
           windowsHide: true,
         });
-      } else {
-        process.kill(-pid, "SIGKILL");
-      }
-    } catch {
-      try {
-        process.kill(pid, "SIGKILL");
       } catch {
-        // already exited
+        resolve(false);
+        return;
+      }
+      const timer = setTimeout(() => {
+        try {
+          killer.kill();
+        } catch {
+          // taskkill already gone
+        }
+        resolve(false);
+      }, KILL_GRACE_MS);
+      killer.once("error", () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+      killer.once("close", (code) => {
+        clearTimeout(timer);
+        resolve(code === 0);
+      });
+    });
+  }
+
+  async function killTree(proc, signal) {
+    const pid = proc.pid;
+    if (pid && process.platform === "win32") {
+      // taskkill 只能按 ppid 链找树；shell 退出后子进程已重新挂载，且 pid 可能被复用。
+      if (proc.child.exitCode !== null) return false;
+      if (await runTaskkill(pid)) return true;
+    } else if (pid) {
+      // POSIX：进程组即使组长已退出也仍然有效，可继续清理残留成员。
+      try {
+        process.kill(-pid, signal);
+        return true;
+      } catch {
+        // process group already gone; fall back to a direct child kill below
       }
     }
+    try {
+      proc.child.kill(signal);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function waitExited(proc, ms) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve(false);
+      }, ms);
+      proc.exited.then(() => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
   }
 
   async function stop(id) {
     const proc = processes.get(id);
     if (!proc) return { ok: false, reason: "not_found" };
-    if (proc.status !== "running" && proc.status !== "terminating") {
+    if (proc.done) return { ok: true, alreadyExited: true, process: snapshotRow(proc) };
+    if (proc.stopPromise) return proc.stopPromise;
+
+    // Windows 无法在 shell 退出后按 ppid 链枚举遗留子进程；受管进程此时已结束，
+    // 不要谎报 killed，而是用真实退出码落定。 POSIX 的进程组仍然有效，继续清理。
+    if (process.platform === "win32" && proc.child.exitCode !== null) {
+      finalize(proc, proc.exitCode === 0 ? "completed" : "failed");
       return { ok: true, alreadyExited: true, process: snapshotRow(proc) };
     }
+
     proc.status = "terminating";
     onChange();
 
-    const exited = new Promise((resolve) => {
-      if (proc.child.exitCode !== null || proc.child.killed) {
-        resolve(true);
-        return;
+    proc.stopPromise = (async () => {
+      await killTree(proc, "SIGTERM");
+      let exited = await waitExited(proc, KILL_GRACE_MS);
+      if (!exited) {
+        await killTree(proc, "SIGKILL");
+        exited = await waitExited(proc, KILL_GRACE_MS);
       }
-      proc.child.once("close", () => resolve(true));
-      setTimeout(() => {
-        if (proc.child.exitCode === null) forceKillPid(proc.pid);
-        resolve(true);
-      }, KILL_GRACE_MS).unref();
-    });
+      // 无论 close 是否到达（孙进程可能一直持有 stdio），都必须落定。
+      finalize(proc, "killed");
+      return { ok: true, forced: !exited, process: snapshotRow(proc) };
+    })();
 
     try {
-      if (process.platform === "win32" && proc.pid) {
-        spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
-      } else if (proc.pid) {
-        try {
-          process.kill(-proc.pid, "SIGTERM");
-        } catch {
-          proc.child.kill("SIGTERM");
-        }
-      } else {
-        proc.child.kill("SIGTERM");
-      }
-    } catch {
-      // ignore signal errors if already closing
+      return await proc.stopPromise;
+    } finally {
+      proc.stopPromise = null;
     }
-
-    await exited;
-    return { ok: true, process: snapshotRow(proc) };
   }
 
   function clearFinished() {
@@ -364,10 +457,9 @@ export function createProcessManager(options = {}) {
   async function disposeAll() {
     if (disposed) return;
     disposed = true;
-    const runningIds = [...processes.values()]
-      .filter((p) => p.status === "running" || p.status === "terminating")
-      .map((p) => p.id);
+    const runningIds = [...processes.values()].filter((p) => !p.done).map((p) => p.id);
     await Promise.allSettled(runningIds.map((id) => stop(id)));
+    for (const proc of processes.values()) finalize(proc, "killed");
   }
 
   return {

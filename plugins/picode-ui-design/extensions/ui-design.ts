@@ -29,6 +29,8 @@ import {
   uiDesignStartMessage,
 } from "../src/ui-design-state.mjs";
 
+const UI_DESIGN_TOOL_NAMES = new Set(["ui_design_submit"]);
+
 export function createUiDesignExtension() {
   return function uiDesignExtension(pi: any) {
     const gui = getPluginGui(pi);
@@ -37,6 +39,8 @@ export function createUiDesignExtension() {
     let lastCwd = "";
     // 标记本轮已提交原型，用于拦截同轮内跟在 ui_design_submit 之后的额外工具调用
     let submittedThisTurn = false;
+    let lastToolSyncSignature = "";
+    let loadoutResolved = false;
 
     const isOwnUiDesignMode = (
       active: { pluginId?: string; modeId?: string } | null | undefined,
@@ -54,6 +58,31 @@ export function createUiDesignExtension() {
     };
 
     let modeActive = isOwnUiDesignMode(gui?.getActiveMode?.());
+
+    // Tools stay registered for the session but only reach the model while UI Design Mode is on.
+    const syncUiDesignTools = () => {
+      if (typeof pi.getActiveTools !== "function" || typeof pi.setActiveTools !== "function") return;
+      const current = pi.getActiveTools();
+      if (!Array.isArray(current)) return;
+      // An empty list is ambiguous: the host may not have resolved its tool loadout yet, or every
+      // tool may legitimately be disabled. Only trust it once a resolved loadout has been seen.
+      if (current.length > 0) loadoutResolved = true;
+      else if (!loadoutResolved) return;
+      const desired = isModeActive() ? ["ui_design_submit"] : [];
+      const next = [...current.filter((name: string) => !UI_DESIGN_TOOL_NAMES.has(name)), ...desired];
+      if (next.length === current.length && next.every((name, index) => name === current[index])) return;
+      // Do not retry when the host filters the tool out through its own allowlist: the same
+      // observation and requirement would otherwise rewrite an identical loadout every turn.
+      const signature = `${current.join("\u0000")}|${desired.join("\u0000")}`;
+      if (signature === lastToolSyncSignature) return;
+      try {
+        pi.setActiveTools(next);
+      } catch {
+        // Keep the last signature untouched so a later turn retries the write.
+        return;
+      }
+      lastToolSyncSignature = signature;
+    };
 
     // Per-turn tracking for single automatic continuation nudge (NUDGE_LIMIT = 1).
     let htmlWritten = false;
@@ -75,6 +104,15 @@ export function createUiDesignExtension() {
         lastCwd = ctx.cwd.trim();
       }
       return lastCwd || process.cwd();
+    };
+
+    // Re-read the authoritative host mode before publishing, e.g. after a cold session start.
+    const refreshModeActive = () => {
+      if (typeof gui?.getActiveMode !== "function") return;
+      const next = isOwnUiDesignMode(gui.getActiveMode());
+      if (next === modeActive) return;
+      modeActive = next;
+      publishAll();
     };
 
     const restoreFromContext = (ctx: any, force = false) => {
@@ -105,6 +143,7 @@ export function createUiDesignExtension() {
           gui.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
         }
         publishAll();
+        syncUiDesignTools();
       });
 
       gui.onCall("approve", async (params: any) => {
@@ -140,6 +179,8 @@ export function createUiDesignExtension() {
           modeActive = false;
           publishAll();
         }
+        // Drop the tool even if the host does not echo onModeChange after the mode exit.
+        syncUiDesignTools();
 
         const approvalMessage = buildUiDesignApprovalMessage(approvedState, {
           comment,
@@ -228,7 +269,9 @@ export function createUiDesignExtension() {
 
     pi.on?.("session_start", (_event: any, ctx: any) => {
       submittedThisTurn = false;
+      refreshModeActive();
       restoreFromContext(ctx, true);
+      syncUiDesignTools();
     });
 
     pi.on?.("before_agent_start", (event: any, ctx: any) => {
@@ -240,6 +283,7 @@ export function createUiDesignExtension() {
 
       const active = isModeActive();
       modeActive = active;
+      syncUiDesignTools();
       const sections = event?.systemPromptOptions?.sections;
       if (sections && typeof sections === "object") {
         if (active) {
@@ -316,6 +360,7 @@ export function createUiDesignExtension() {
     pi.registerTool({
       name: "ui_design_submit",
       label: "Submit UI Prototype",
+      defaultActive: false,
       executionMode: "sequential",
       description:
         "Submit a self-contained HTML prototype file under workspace designs/ for offline preview and user element-level annotation, then pause for user review.",
