@@ -17,8 +17,10 @@ import {
 } from "../src/memory-format.mjs";
 import {
   buildConsolidationPreview,
-  buildConsolidationPrompt,
+  buildConsolidationRequest,
   buildManifestFromFiles,
+  chunkApplyWriteOps,
+  HOST_WRITE_INPUT_MAX_BYTES,
   parseMemoryPatch,
 } from "../src/memory-extraction.mjs";
 import {
@@ -48,6 +50,12 @@ function createHostBridge() {
   function hostRequest(kind, callId, capability, input) {
     if (cancelledCalls.has(callId)) {
       return Promise.reject(makeError("aborted", "Call was cancelled"));
+    }
+    // The host answers `denied` to oversized frames, which looks like a missing grant.
+    if (input !== undefined && Buffer.byteLength(JSON.stringify(input), "utf8") > HOST_WRITE_INPUT_MAX_BYTES) {
+      return Promise.reject(
+        makeError("payload_too_large", `${capability} payload exceeds the host ${HOST_WRITE_INPUT_MAX_BYTES}-byte frame limit`),
+      );
     }
     const sequence = nextSeq(callId);
     const key = `${callId}\u0000${sequence}`;
@@ -423,20 +431,16 @@ export async function handleAction(bridge, callId, action, rawInput) {
           mtimeMs: item.mtimeMs,
         }));
       const manifest = buildManifestFromFiles(activeForModel);
-      const truncatedFiles = manifest.filter((entry) => entry.truncated).map((entry) => entry.name);
 
       let modelPatch = null;
       if (manifest.length > 0) {
-        const prompt = buildConsolidationPrompt({
+        const { request } = buildConsolidationRequest({
+          providerId,
+          modelId,
           index: snapshot.index,
           manifest,
         });
-        const compRes = await bridge.hostWrite(callId, "app.models.complete", {
-          providerId,
-          modelId,
-          system: "You consolidate persistent workspace memory. Return only the requested JSON.",
-          prompt,
-        });
+        const compRes = await bridge.hostWrite(callId, "app.models.complete", request);
         if (compRes.status === "denied") {
           throw makeError("capability_denied", "app.models.complete is not granted");
         }
@@ -452,6 +456,13 @@ export async function handleAction(bridge, callId, action, rawInput) {
         }
       }
 
+      // Anything the model did not see in full (preview-truncated, budget-omitted, or dropped by
+      // the manifest cap) must not be overwritten blindly.
+      const fullyShown = new Set(manifest.filter((entry) => !entry.truncated).map((entry) => entry.name));
+      const truncatedFiles = activeForModel
+        .map((file) => file.path.slice(MEMORY_DIR.length + 1))
+        .filter((fileName) => !fullyShown.has(fileName));
+
       const preview = buildConsolidationPreview({
         currentIndex: snapshot.index,
         currentIndexSha256: snapshot.indexSha256,
@@ -465,19 +476,21 @@ export async function handleAction(bridge, callId, action, rawInput) {
 
     case "consolidateApply": {
       const ops = validateApplyOps(params.ops);
-      const writeRes = await bridge.hostWrite(callId, "workspace.files.write", {
-        op: "applyBatch",
-        ops,
-      });
-      if (writeRes.status === "denied") throw makeError("capability_denied", "workspace.files.write is not granted");
-      if (writeRes.status !== "ok") throw makeError("write_failed", "Failed to apply consolidation");
-      if (writeRes.output?.status === "conflict") {
-        return { status: "conflict", conflicts: writeRes.output.conflicts ?? [] };
+      const batches = chunkApplyWriteOps(ops);
+      let appliedCount = 0;
+      for (const batch of batches) {
+        const writeRes = await bridge.hostWrite(callId, "workspace.files.write", {
+          op: "applyBatch",
+          ops: batch,
+        });
+        if (writeRes.status === "denied") throw makeError("capability_denied", "workspace.files.write is not granted");
+        if (writeRes.status !== "ok") throw makeError("write_failed", "Failed to apply consolidation");
+        if (writeRes.output?.status === "conflict") {
+          return { status: "conflict", conflicts: writeRes.output.conflicts ?? [], appliedCount };
+        }
+        appliedCount += Array.isArray(writeRes.output?.applied) ? writeRes.output.applied.length : batch.length;
       }
-      return {
-        status: "ok",
-        appliedCount: Array.isArray(writeRes.output?.applied) ? writeRes.output.applied.length : ops.length,
-      };
+      return { status: "ok", appliedCount };
     }
 
     default:

@@ -12,8 +12,13 @@ import {
 } from "../src/memory-format.mjs";
 import {
   buildConsolidationPreview,
+  buildConsolidationRequest,
   buildExtractionPrompt,
+  buildManifestFromFiles,
+  chunkApplyWriteOps,
   extractTurnsFromSessionBranch,
+  HOST_REQUEST_BUDGET_BYTES,
+  HOST_WRITE_INPUT_MAX_BYTES,
   parseMemoryPatch,
 } from "../src/memory-extraction.mjs";
 import {
@@ -158,6 +163,98 @@ describe("picode-memory domain format, index, expiry, extraction, consolidation 
     assert.equal(idxUpdate?.after.includes("stale.md"), false);
     assert.equal(idxUpdate?.after.includes("rule-b.md"), false);
     assert.ok(idxUpdate?.after.includes("rule-a.md"));
+  });
+
+  it("budgets the consolidation completion request and reports files the model never saw", () => {
+    const preview = "x".repeat(900);
+    const manifest = Array.from({ length: 20 }, (_, i) => ({
+      name: `topic-${i}.md`,
+      category: "project",
+      preview,
+      truncated: false,
+      bytes: preview.length,
+      updatedAt: 1000 + i,
+    }));
+    const index = manifest.map((entry) => `- [${entry.name}](${entry.name})`).join("\n");
+
+    const { request, omittedFiles } = buildConsolidationRequest({
+      providerId: "glm",
+      modelId: "glm-4.6",
+      index,
+      manifest,
+      maxInputBytes: 6 * 1024,
+    });
+    assert.ok(Buffer.byteLength(JSON.stringify(request), "utf8") <= 6 * 1024);
+    assert.ok(omittedFiles.length > 0);
+    // Oldest entries are dropped first, and they are absent from the prompt.
+    assert.deepEqual(omittedFiles, omittedFiles.slice().sort((a, b) => Number(a.slice(6, -3)) - Number(b.slice(6, -3))));
+    for (const name of omittedFiles) assert.equal(request.prompt.includes(`### ${name} `), false);
+    assert.ok(request.prompt.includes("### topic-0.md"));
+
+    const tight = buildConsolidationRequest({
+      providerId: "glm",
+      modelId: "glm-4.6",
+      index,
+      manifest: [],
+    });
+    assert.equal(tight.omittedFiles.length, 0);
+
+    const truncatedIndex = buildConsolidationRequest({
+      providerId: "glm",
+      modelId: "glm-4.6",
+      index: "笔记。".repeat(12_000),
+      manifest: [],
+      maxInputBytes: 18 * 1024,
+    });
+    assert.ok(truncatedIndex.request.prompt.includes("(index truncated)"));
+    assert.ok(Buffer.byteLength(JSON.stringify(truncatedIndex.request), "utf8") <= 18 * 1024);
+
+    assert.throws(
+      () => buildConsolidationRequest({ providerId: "glm", modelId: "glm-4.6", index, manifest, maxInputBytes: 512 }),
+      (error) => error.code === "prompt_too_large",
+    );
+  });
+
+  it("chunks apply ops under the host write budget", () => {
+    const ops = [0, 1, 2, 3].map((i) => ({
+      op: "write",
+      path: `.pi/memory/topic-${i}.md`,
+      content: `${i}`.repeat(20_000),
+      expectedSha256: sha256Hex(`old-${i}`),
+    }));
+
+    const batches = chunkApplyWriteOps(ops);
+    assert.ok(batches.length > 1);
+    assert.deepEqual(batches.flat().map((op) => op.path), ops.map((op) => op.path));
+    for (const batch of batches) {
+      assert.ok(Buffer.byteLength(JSON.stringify({ op: "applyBatch", ops: batch }), "utf8") <= HOST_REQUEST_BUDGET_BYTES);
+      assert.ok(Buffer.byteLength(JSON.stringify({ op: "applyBatch", ops: batch }), "utf8") <= HOST_WRITE_INPUT_MAX_BYTES);
+    }
+
+    assert.throws(
+      () => chunkApplyWriteOps(ops, { maxBatches: 1 }),
+      (error) => error.code === "apply_too_large",
+    );
+    assert.throws(
+      () => chunkApplyWriteOps([{ op: "write", path: ".pi/memory/huge.md", content: "x".repeat(70_000) }]),
+      (error) => error.code === "apply_too_large",
+    );
+    assert.throws(
+      () => chunkApplyWriteOps([]),
+      (error) => error.code === "invalid_params",
+    );
+  });
+
+  it("counts the manifest byte budget in UTF-8 bytes", () => {
+    const files = Array.from({ length: 40 }, (_, i) => ({
+      path: `.pi/memory/cjk-${i}.md`,
+      content: `---\nname: CJK ${i}\ncategory: project\n---\n${"记忆。".repeat(2000)}\n`,
+      mtimeMs: 1000 + i,
+    }));
+    const manifest = buildManifestFromFiles(files);
+    const previewBytes = manifest.reduce((total, entry) => total + Buffer.byteLength(entry.preview, "utf8"), 0);
+    assert.ok(previewBytes <= 48 * 1024);
+    assert.ok(manifest.length > 0 && manifest.length < files.length);
   });
 
   it("imports legacy .pi/picode.json once and never resurrects after sentinel is written", () => {

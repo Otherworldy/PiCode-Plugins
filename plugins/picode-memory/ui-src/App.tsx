@@ -58,6 +58,11 @@ interface ModelOption {
 const CATEGORIES = ["all", "project", "todo", "extension", "ui", "protocol"] as const;
 const EXPIRY_OPTIONS = [0, 7, 30, 90, 180, 365] as const;
 
+/** The runner reports `capability_denied`; host-side action gates report `capability_not_granted`. */
+function isCapabilityDenied(code: string | undefined): boolean {
+  return code === "capability_denied" || code === "capability_not_granted";
+}
+
 export function App() {
   const bridge = useMemo(() => connectMemoryBridge(), []);
   const [locale, setLocale] = useState<Locale>(() => resolveLocale(navigator.language));
@@ -103,7 +108,7 @@ export function App() {
       nextCfg = cfgRes.data as ConfigState;
       configRef.current = nextCfg;
       setConfig(nextCfg);
-    } else if (cfgRes.code === "capability_not_granted") {
+    } else if (isCapabilityDenied(cfgRes.code)) {
       setBannerError(t(activeLocale, "permissionMissing", { cap: "plugin.config.read" }));
     }
 
@@ -131,7 +136,7 @@ export function App() {
     if (memRes.outcome === "ok" && memRes.data) {
       setRemoteUnsupported(false);
       setItems((memRes.data as { items?: MemoryItem[] }).items ?? []);
-    } else if (memRes.code === "capability_not_granted") {
+    } else if (isCapabilityDenied(memRes.code)) {
       setBannerError(t(activeLocale, "permissionMissing", { cap: "workspace.files.read" }));
     } else if (memRes.message?.toLowerCase().includes("local workspace") || memRes.code === "remote_unsupported") {
       setRemoteUnsupported(true);
@@ -166,7 +171,11 @@ export function App() {
           setConflictMsg(null);
         }
       } else if (snap.status === "failed") {
-        setBannerError(snap.message || t(localeRef.current, "errorConsolidateFailed"));
+        setBannerError(
+          isCapabilityDenied(snap.code)
+            ? t(localeRef.current, "permissionMissing", { cap: "app.models.complete" })
+            : (snap.message || t(localeRef.current, "errorConsolidateFailed")),
+        );
       }
     });
     void refreshDataRef.current();
@@ -183,7 +192,7 @@ export function App() {
       await refreshData();
     } else {
       setBannerError(
-        res.code === "capability_not_granted"
+        isCapabilityDenied(res.code)
           ? t(locale, "permissionMissing", { cap: "plugin.config.write" })
           : (res.message ?? t(locale, "errorSaveConfig")),
       );
@@ -206,7 +215,7 @@ export function App() {
     setSaving(false);
     if (res.outcome !== "ok") {
       setEditorError(
-        res.code === "capability_not_granted"
+        isCapabilityDenied(res.code)
           ? t(locale, "permissionMissing", { cap: "workspace.files.write" })
           : (res.message ?? t(locale, "errorSaveMemory")),
       );
@@ -230,7 +239,7 @@ export function App() {
     setConfirmDeleteFile(null);
     if (res.outcome !== "ok") {
       setBannerError(
-        res.code === "capability_not_granted"
+        isCapabilityDenied(res.code)
           ? t(locale, "permissionMissing", { cap: "workspace.files.write" })
           : (res.message ?? t(locale, "errorDeleteMemory")),
       );
@@ -263,7 +272,7 @@ export function App() {
       setJob(res.job);
     } else {
       setBannerError(
-        res.code === "capability_not_granted"
+        isCapabilityDenied(res.code)
           ? t(locale, "permissionMissing", { cap: "app.models.complete" })
           : (res.message ?? t(locale, "errorStartConsolidate")),
       );
@@ -278,7 +287,7 @@ export function App() {
     setApplyingPreview(false);
     if (res.outcome !== "ok") {
       setBannerError(
-        res.code === "capability_not_granted"
+        isCapabilityDenied(res.code)
           ? t(locale, "permissionMissing", { cap: "workspace.files.write" })
           : (res.message ?? t(locale, "errorApplyConsolidate")),
       );

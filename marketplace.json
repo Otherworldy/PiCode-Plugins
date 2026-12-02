@@ -80,7 +80,7 @@
     },
     {
       "name": "picode-memory",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "displayName": "Workspace Memory",
       "displayName_i18n": {
         "en-US": "Workspace Memory",
@@ -107,8 +107,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-memory-v0.2.1/picode-memory-0.2.1.zip",
-        "sha256": "c8afb8a638678c1968d182db633e8580ff0bd0643c20b11de49011737a2b3f91"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-memory-v0.2.2/picode-memory-0.2.2.zip",
+        "sha256": "7096cace825cd58c84303897f86b1adb1ed6a8f0177ca3f190c4087c50ef7949"
       }
     },
     {

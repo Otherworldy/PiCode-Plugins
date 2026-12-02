@@ -22,7 +22,41 @@ export const TRANSCRIPT_MAX_CHARS = 24_000;
 export const MANIFEST_MAX_BYTES = 48 * 1024;
 export const PREVIEW_LINES = 30;
 export const MANIFEST_MAX_FILES = 200;
+/** Host cap on one `hostWrite` payload; larger payloads are answered with `denied`. */
+export const HOST_WRITE_INPUT_MAX_BYTES = 64 * 1024;
+/** Budget we keep for one model-completion / batch-write payload, leaving headroom under the host cap. */
+export const HOST_REQUEST_BUDGET_BYTES = 60 * 1024;
+export const CONSOLIDATION_INDEX_BUDGET_BYTES = 16 * 1024;
+export const CONSOLIDATION_SYSTEM_PROMPT =
+  "You consolidate persistent workspace memory. Return only the requested JSON.";
+/** Host `maxHostWritesPerCall` for runner action calls. */
+export const HOST_MAX_WRITES_PER_CALL = 8;
 const MIN_USER_WORDS = 3;
+
+function utf8Bytes(text) {
+  return Buffer.byteLength(text ?? "", "utf8");
+}
+
+function budgetError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+function truncateUtf8(text, maxBytes) {
+  if (text === null || text === undefined) return text;
+  if (utf8Bytes(text) <= maxBytes) return text;
+  const marker = "\n… (index truncated)";
+  const budget = Math.max(0, maxBytes - utf8Bytes(marker));
+  let out = "";
+  let used = 0;
+  for (const char of text) {
+    const size = utf8Bytes(char);
+    if (used + size > budget) break;
+    out += char;
+    used += size;
+  }
+  const lastNewline = out.lastIndexOf("\n");
+  return `${lastNewline > 0 ? out.slice(0, lastNewline) : out}${marker}`;
+}
 
 export function shouldRunExtraction({ turnsSinceLast, elapsedMs }) {
   return turnsSinceLast >= EXTRACTION_MIN_TURNS || elapsedMs >= EXTRACTION_MIN_INTERVAL_MS;
@@ -169,8 +203,9 @@ export function buildManifestFromFiles(files) {
     const lines = file.content.split("\n");
     const truncated = lines.length > PREVIEW_LINES;
     const preview = truncated ? lines.slice(0, PREVIEW_LINES).join("\n") : file.content;
-    if (totalBytes + preview.length > MANIFEST_MAX_BYTES) break;
-    totalBytes += preview.length;
+    const previewBytes = utf8Bytes(preview);
+    if (totalBytes + previewBytes > MANIFEST_MAX_BYTES) break;
+    totalBytes += previewBytes;
     const { description, category } = parseMemoryFrontmatter(file.content);
     manifest.push({
       name: fileName,
@@ -319,11 +354,103 @@ export function buildConsolidationPrompt({ index, manifest, today }) {
     "Return ONLY a JSON object with this shape (omit keys with no changes):",
     '{"writes":[{"file":"kebab-case.md","content":"..."}],"deletes":["duplicate.md"],"index":"- [Title](file.md) — hook\\n"}',
     `- Only use \`writes\` on files NOT marked \`truncated\`.`,
+    "- Large memory sets are trimmed: some files may be missing from <current_files> and the index may be truncated. Never delete or rewrite a file you were not shown, and do not treat the index as exhaustive.",
     `- Keep frontmatter fields: name, description, category (${MEMORY_CATEGORIES.join("|")}), type (${MEMORY_TYPES.join("|")}), source (${MEMORY_SOURCES.join("|")}), confirmed, lastConfirmed.`,
     "",
     `<current_index>\n${index ?? "(empty)"}\n</current_index>`,
     existing ? `<current_files>\n${existing}\n</current_files>` : "<current_files>(none)</current_files>",
   ].join("\n");
+}
+
+/**
+ * Build the `app.models.complete` payload while keeping it inside the host write budget:
+ * the host denies any `hostWrite` input above 64 KiB, so drop the oldest manifests (and
+ * shrink an oversized index) until the serialized payload fits.
+ */
+export function buildConsolidationRequest({
+  providerId,
+  modelId,
+  index,
+  manifest,
+  system = CONSOLIDATION_SYSTEM_PROMPT,
+  maxInputBytes = HOST_REQUEST_BUDGET_BYTES,
+}) {
+  const measure = (indexText, entries) =>
+    utf8Bytes(
+      JSON.stringify({
+        providerId,
+        modelId,
+        system,
+        prompt: buildConsolidationPrompt({ index: indexText, manifest: entries }),
+      }),
+    );
+
+  let indexText = index ?? null;
+  if (measure(indexText, manifest) > maxInputBytes) {
+    indexText = truncateUtf8(indexText, CONSOLIDATION_INDEX_BUDGET_BYTES);
+  }
+
+  const entries = [...manifest];
+  const omittedFiles = [];
+  while (entries.length > 0 && measure(indexText, entries) > maxInputBytes) {
+    omittedFiles.unshift(entries.pop().name);
+  }
+  if (measure(indexText, entries) > maxInputBytes) {
+    throw budgetError("prompt_too_large", "Consolidation prompt exceeds the host write budget");
+  }
+
+  return {
+    request: {
+      providerId,
+      modelId,
+      system,
+      prompt: buildConsolidationPrompt({ index: indexText, manifest: entries }),
+    },
+    omittedFiles,
+  };
+}
+
+/**
+ * Split apply ops into `applyBatch` payloads that each stay inside the host write budget
+ * (the host also caps the number of host writes per action call).
+ */
+export function chunkApplyWriteOps(
+  ops,
+  { maxInputBytes = HOST_REQUEST_BUDGET_BYTES, maxBatches = HOST_MAX_WRITES_PER_CALL } = {},
+) {
+  if (!Array.isArray(ops) || ops.length === 0) {
+    throw budgetError("invalid_params", "Expected non-empty ops array");
+  }
+  const baseBytes = utf8Bytes(JSON.stringify({ op: "applyBatch", ops: [] }));
+  const opBytes = ops.map((op) => utf8Bytes(JSON.stringify(op)));
+  const batches = [];
+  let current = [];
+  let used = baseBytes;
+  for (let i = 0; i < ops.length; i += 1) {
+    const extra = opBytes[i] + (current.length > 0 ? 1 : 0);
+    if (baseBytes + opBytes[i] > maxInputBytes) {
+      throw budgetError(
+        "apply_too_large",
+        `Memory item is too large to write in one request (${opBytes[i]} bytes)`,
+      );
+    }
+    if (current.length > 0 && used + extra > maxInputBytes) {
+      batches.push(current);
+      current = [ops[i]];
+      used = baseBytes + opBytes[i];
+      continue;
+    }
+    current.push(ops[i]);
+    used += extra;
+  }
+  if (current.length > 0) batches.push(current);
+  if (batches.length > maxBatches) {
+    throw budgetError(
+      "apply_too_large",
+      `Consolidation needs ${batches.length} write requests but the host allows ${maxBatches} per action`,
+    );
+  }
+  return batches;
 }
 
 /**
