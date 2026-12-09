@@ -18,6 +18,7 @@ STATIC_ENTRIES = (
     "README.md",
     "extensions/ui-design.ts",
     "src/ui-design-state.mjs",
+    "src/ui-design-bundle.mjs",
 )
 UI_DIR = "ui"
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
@@ -66,7 +67,7 @@ def write_marketplace(out_dir: Path, version: str, zip_name: str, digest: str, b
         "plugins": [
             {
                 "name": "picode-ui-design",
-                "description": "UI Design Mode with strict designs/*.html sandbox, offline HTML prototype preview, and visual annotations via Pi Extension + native GUI.",
+                "description": "UI Design Mode with strict designs/* sandbox, multi-file offline HTML/CSS prototype preview, visual annotations, and prototype-only review via Pi Extension + native GUI.",
                 "version": version,
                 "source": {
                     "source": "url",
@@ -95,7 +96,7 @@ def main() -> int:
     target = out_dir / f"picode-ui-design-{version}.zip"
 
     digest = build(target)
-    Path(f"{target}.sha256").write_text(f"{digest}  {target.name}\n", encoding="utf-8")
+    Path(f"{target}.sha256").write_bytes(f"{digest}  {target.name}\n".encode("ascii"))
     catalogue = write_marketplace(out_dir, version, target.name, digest, base_url)
     print(f"zip: {target}")
     print(f"sha256: {digest}")

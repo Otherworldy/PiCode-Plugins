@@ -45,7 +45,7 @@
     },
     {
       "name": "picode-ui-design",
-      "version": "0.2.1",
+      "version": "0.4.3",
       "displayName": "UI Design",
       "displayName_i18n": {
         "en-US": "UI Design",
@@ -74,8 +74,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ui-design-v0.2.1/picode-ui-design-0.2.1.zip",
-        "sha256": "60f1acfe97a028d59b0d0afab358858f4d5d946c6ee72b27c26858f351fa510d"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ui-design-v0.4.3/picode-ui-design-0.4.3.zip",
+        "sha256": "9f2dd4945fd94617cc5f3ff0536aae7e7639ca3512092636d496b0d49e57c64e"
       }
     },
     {

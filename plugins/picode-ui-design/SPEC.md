@@ -1,43 +1,33 @@
-# picode-ui-design Specification
+# picode-ui-design contracts
 
-## Overview
+## Host and contributions
 
-`picode-ui-design` delivers **UI Design Mode**, interactive offline sandboxed HTML prototype preview, element-level visual annotation, and approval/iteration lifecycle as a zero-host-patch standard PiCode native plugin package.
+Requires PiCode session mode support (M1+) and the third-origin `platform.untrusted-html-preview` capability (M2+). The versioned manifest registers the session-exclusive `ui-design` mode, a mode-scoped `designs/**/*` write policy with shell disabled, a session review page with an isolated preview bridge, and a composer trigger bound to `hasPrototype`. The built UI uses the host's message channel and strict outer-page CSP. No changes to the host are required.
 
-## Compatibility
+## Authoring and submission
 
-- Requires PiCode **M1+** (`kind: "mode"`, `whenMode` dynamic `toolPolicy`, `pi.gui` mode sync & `beginReviewHold` / `settleReviewHold`).
-- Requires PiCode **M2+** (`platform.untrusted-html-preview` UI capability, `page.previewBridge`, `guiPreviewConfig` & `guiRegisterHtmlPreview` bridge messages, and third-origin isolated preview HTTP delivery).
+- Expose `ui_design_submit` only in this plugin's active mode. Preserve unrelated tools, wait for the host's initial loadout, retry failed writes and repair a previously successful sync after the host resets its list. Suppress a repeated write only when the host was observed filtering it.
+- The mode prompt and hidden user-turn instruction direct the model to split distinct screens into linked HTML files with shared local CSS/JS. A single small page is allowed. A completed non-tool turn without submission gets at most one continuation nudge.
+- Check UTF-8 HTML sizes on `write` and recognized size-increasing `edit` calls; allow existing oversized sources to be reduced in stages. After a successful write/edit at or above 48 KiB, remind the model once per page per turn to split the next screen. The definitive **64 KiB per HTML source** limit applies independently to the entry and each linked page at submit. Only a workspace-contained, nonempty HTML/HTM prototype under `designs/` is valid. Real paths are checked before packing files.
+- Follow local HTML links transitively with cycle detection. Local stylesheets, CSS imports/URLs, scripts, images, responsive sources, fonts and media become offline assets. Preserve `defer` and `async` by retaining script-source semantics. Preserve asset fragments; external SVG sprite references use a child-local Blob URL, not executable markup inserted into the outer review page. Submit diagnoses supported local/external reference errors and rejects embedded frames/objects. Arbitrary script behavior is **not** guaranteed to be diagnosed at submit time. The host's child preview CSP enforces runtime network, worker and frame restrictions.
+- Check resources before allocating and count output bytes during inlining. Each bundled page is limited to 1.8 MiB, the sum to 4 MiB. Title and summary parameters are capped at 512 and 4096 bytes. Validate the GUI payload before committing a revision; it may not exceed 128 KiB as serialized JSON.
+- A successful sequential submit snapshots the bundle, publishes the directory, holds and opens review, and returns `terminate: true`. Pending submission blocks trailing tools in the same turn. A cancelled submission, mode exit/re-entry or branch change during bundling must not persist or open a late review. Report authored HTML missing from the reachable set without requiring any minimum page count.
 
-## Contracts
+## Decisions, history and recovery
 
-1. **Manifest (`.picode-plugin/plugin.json`)**:
-   - Declares `piExtensions: ["extensions/ui-design.ts"]` and localized `toolLabels` for `ui_design_submit`.
-   - Declares 4 `schemaVersion: 1` contributions:
-     - `ui-design-mode` (`kind: "mode"`, `modeId: "ui-design"`, `exclusive: true`, `exclusiveGroup: "session-mode"`, `slashCommand: "ui-design"`).
-     - `ui-design-html-only` (`kind: "toolPolicy"`, `whenMode: "ui-design"`, `readOnly: true`, `denyShell: true`, `tools: ["write", "edit", "ui_design_submit"]`, `pathPatterns: ["designs/**/*.html", "designs/**/*.htm", "designs/**/*.HTML", "designs/**/*.HTM"]`).
-     - `ui-design-review` (`kind: "ui"`, `slot: "workspace.sidePane.tab"`, `scope: "session"`, `surfaceId: "ui-design-review"`, `renderer: "page"`, `capabilities: ["platform.untrusted-html-preview"]`, `page: { entry: "ui/index.html", previewBridge: "ui/bridge-script.asset.js" }`, write gesture actions `approve`, `requestChanges`, `dismiss`).
-     - `ui-design-review-trigger` (`kind: "ui"`, `slot: "session.composer.toolbar"`, `scope: "session"`, `surfaceId: "ui-design-review"`, `targetSurfaceId: "ui-design-review"`, `renderer: "native"`, button visible when `$bind: "hasPrototype"`).
-   - Validates cleanly with `@picode/plugin-sdk` `validatePluginManifest` (0 errors, 0 warnings).
+- The first approval commits synchronously to prevent duplicate decisions and releases the hold. A successful mode exit closes the panel; on failure the approved revision retains `exitPending` and can retry **only** the mode exit. Approval never sends an implementation message.
+- Feedback requires a pending review in the active mode; deliver it once, grouped by page. A delivery error leaves the review retryable. Dismiss releases the hold without exiting the mode. External mode exit dismisses any pending decision; the prototype can still be inspected, but it cannot drive an agent turn.
+- Session/branch restoration replaces the whole state, including an empty branch. An active pending review regains its hold. Current clients send both a revision and a review key so a stale panel cannot act on a different branch with the same revision number.
+- `picode-ui-design` v3 custom entries store a `prototype` snapshot once per revision; `decision` entries do not repeat page HTML. Restore the latest decision on the current branch paired with its snapshot. Legacy v2 page arrays and v1 single-HTML snapshots remain readable.
+- Published metadata contains a bounded first directory chunk plus total page count. `getPages` pages through the rest by offset; `getPage` returns HTML on demand, with an unknown path falling back to the entry for compatibility. No page HTML or drafts are broadcast in GUI state.
 
-2. **Extension Lifecycle (`extensions/ui-design.ts` + `src/ui-design-state.mjs`)**:
-   - Authoritative mode state comes from `gui.getActiveMode()` and `gui.onModeChange`.
-   - `ui_design_submit` is registered with `defaultActive: false` and re-synced via `pi.getActiveTools()` / `pi.setActiveTools()` on mode change, `session_start`, `before_agent_start`, and after an approved mode exit: the tool is in the model's loadout **only while UI Design Mode is active**, so unrelated turns never receive UI Design Mode tools. The sync leaves an unresolved (empty) host loadout untouched until a resolved loadout has been seen, preserves unrelated tools, skips redundant writes, and retries after a failed `setActiveTools` call.
-   - Restores revision & HTML state from `ctx.sessionManager.getBranch()` custom entries (`customType === "picode-ui-design"`).
-   - On `before_agent_start`, manages `event.systemPromptOptions.sections.picode_ui_design` and injects a hidden `custom_message` (`display: false`) turn order while active; resets per-turn `htmlWritten`, `reviewOpened`, and `nudges`.
-   - On `tool_result`, marks `htmlWritten = true` for top-level non-error `write`/`edit` under `designs/` `.html`/`.htm`, and marks `reviewOpened = true` on `ui_design_submit`.
-   - On `turn_end`, auto-continues at most once (`UI_DESIGN_NUDGE_LIMIT = 1`) via hidden `custom_message` when the model ends a completed non-tool turn without submitting a prototype.
-   - `ui_design_submit({ path, title?, summary? })`: registered with `executionMode: "sequential"`; strictly validates workspace `designs/` containment + realpath against symlinks, enforces non-empty and `<= 1.8 MiB`, increments revision, persists via `pi.appendEntry("picode-ui-design", ...)`, publishes `ui-design-review` state, calls `gui.beginReviewHold("ui-design-review", { modeId: "ui-design" })`, calls `gui.openSurface("ui-design-review")`, and returns `terminate: true` so the agent loop pauses immediately without issuing another LLM request while waiting for review.
-   - On `tool_call`, if `ui_design_submit` has already executed in the current turn while `state.status === "pending"`, blocks trailing tool calls in the same turn with `{ block: true, terminate: true }`; the per-turn flag resets on `session_start`, `before_agent_start`, review settlement (`approve` / `requestChanges` / `dismiss`), and manual mode exit.
-   - `gui.onCall`:
-     - `approve({ revision?, comment?, implement? })`: synchronously transitions `pending -> approved` (idempotent guard against concurrent/duplicate clicks), persists, settles review hold, awaits `gui.requestModeChange(null)`, and sends implementation/completion message via `pi.sendUserMessage(...)`.
-     - `requestChanges({ revision?, feedback, annotationCount? })`: validates non-empty feedback, marks `changes_requested`, settles review hold, **keeps UI Design Mode active**, and sends structured annotation feedback via `pi.sendUserMessage(...)`.
-     - `dismiss({ revision? })`: marks `dismissed`, settles review hold, **keeps UI Design Mode active**.
-   - Exiting mode externally (`gui.onModeChange(false, ...)`) settles any pending review hold.
+## Review surface
 
-3. **Isolated Review Page (`ui-src/` -> `ui/`)**:
-   - Implements `picode-native-plugin-page` v1 `MessageChannel` `guiBridge` plus `guiPreviewConfig` and `guiRegisterHtmlPreview` / `guiRegisterHtmlPreviewResult`.
-   - Renders `@plannotator/ui` `HtmlViewer` with `frameUrl` + `bridgeScriptUrl` (aliases `@plannotator/ui/components/html-viewer/bridge-script` to `bridge-script.lite` so inline fallback is disabled at bundle level) and `AnnotationToolstrip` (`showHelpLink={false}`) + `AnnotationPanel` + `exportAnnotations`.
-   - Shows a clear capability prompt when `platform.untrusted-html-preview` is not granted (`guiState` arrived without `guiPreviewConfig` or `available === false`).
-   - Supports responsive viewport presets (`full`, `desktop`, `tablet`, `mobile`), `Annotate`/`Interact` toggle, pinpoint element & text selection annotations, global comments, freeform change notes, bilingual (`zh-CN` / `en-US`) controls synced with `hostAppearance`, and `plannotator-frame-gone` self-healing re-registration.
-   - Complies with PiCode's strict outer plugin page CSP (`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; frame-src <previewOrigin>`) and strict offline child preview CSP (`connect-src 'none'`).
+- Distinguish waiting for a confirmed empty session from syncing, a missing snapshot, and a disconnected page. A single document transfers its GUI port once. If the first subscription is silent, null or cached idle, use a bounded read-only `getReviewState` on the same session handle. Before branch restoration it returns null, never a fabricated idle. Late replies may not undo newer state; a terminal port requires closing and reopening the tab, not replaying a decision.
+
+- Render offline documents through `guiRegisterHtmlPreview`, `HtmlViewer` and the bundled matching bridge. Do not relax either frame's CSP. Explain a missing capability and allow retry after load/registration errors.
+- Follow reviewed links in interact mode, retaining their query and fragment. Annotate mode supports element, selection and page-scoped comments; the header count and feedback cover all pages. Submitted decisions are read-only.
+- Pending reviews have one primary decision button, enabled only after this revision’s drafts load. With no added annotations it says **Finish** and approves without starting implementation. With any added annotation on any page it says **Send back** and requests changes; removing the last one switches it back. Typing a draft does not change the decision: use **Global comment → Add** for text-only feedback.
+- Keep annotations, unfinished global comments and change notes per page in temporary extension-owned memory for the active review. `getDrafts` / `saveDraft` restore a reopened panel within the same live session; drafts are bounded, revision-scoped, not localStorage and not conversation history. Send GUI parameters as JSON objects (omit absent optional annotation fields, preserve anchors and context). Check the serialized UTF-8 byte limit before dispatch. A failed read must not overwrite stored drafts; a failed save must retain the local edits for retry or feedback. Distinguish read failures, save failures, and size limits.
+- Use real desktop (1280), tablet (768) and mobile (390) CSS-pixel frame widths, or fit the available width. Support English/Chinese, host appearance, and expired-preview recovery.
+- Release verification must build the UI and execute the strict-CSP Chromium integration tests, including interactive cross-page navigation, script timing, SVG sprites, drafts, viewport geometry, approval retry, permission denial and frame recovery.

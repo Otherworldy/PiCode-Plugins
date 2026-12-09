@@ -1,15 +1,19 @@
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { getPluginGui } from "@picode/plugin-sdk";
 import { Type } from "@sinclair/typebox";
 import {
   UI_DESIGN_ENTRY_TYPE,
-  UI_DESIGN_MAX_HTML_BYTES,
+  UI_DESIGN_MAX_SOURCE_BYTES,
+  UI_DESIGN_MAX_TITLE_BYTES,
+  UI_DESIGN_MAX_SUMMARY_BYTES,
+  sourceSizeError,
+  pageDirectoryChunk,
   UI_DESIGN_MODE_ID,
   UI_DESIGN_NUDGE,
   UI_DESIGN_REVIEW_SURFACE_ID,
   UI_DESIGN_SYSTEM_PROMPT,
   approveUiDesign,
-  buildUiDesignApprovalMessage,
   buildUiDesignChangesMessage,
   buildUiDesignReviewState,
   canApproveUiDesign,
@@ -18,6 +22,7 @@ import {
   createInitialUiDesignState,
   dismissUiDesign,
   extractToolPath,
+  getUiDesignPage,
   isUiDesignWritePathAllowed,
   messageHasToolCall,
   requestUiDesignChanges,
@@ -28,6 +33,7 @@ import {
   uiDesignShouldContinue,
   uiDesignStartMessage,
 } from "../src/ui-design-state.mjs";
+import { bundleUiDesignPrototype } from "../src/ui-design-bundle.mjs";
 
 const UI_DESIGN_TOOL_NAMES = new Set(["ui_design_submit"]);
 
@@ -39,7 +45,12 @@ export function createUiDesignExtension() {
     let lastCwd = "";
     // 标记本轮已提交原型，用于拦截同轮内跟在 ui_design_submit 之后的额外工具调用
     let submittedThisTurn = false;
-    let lastToolSyncSignature = "";
+    let filteredToolSignature = "";
+    let modeEpoch = 0;
+    let reviewKey = randomUUID();
+    let holdActive = false;
+    let exitingRevision: string | null = null;
+    const drafts = new Map<string, { annotations: unknown[]; globalComment: string; changeNote: string }>();
     let loadoutResolved = false;
 
     const isOwnUiDesignMode = (
@@ -68,35 +79,52 @@ export function createUiDesignExtension() {
       // tool may legitimately be disabled. Only trust it once a resolved loadout has been seen.
       if (current.length > 0) loadoutResolved = true;
       else if (!loadoutResolved) return;
-      const desired = isModeActive() ? ["ui_design_submit"] : [];
-      const next = [...current.filter((name: string) => !UI_DESIGN_TOOL_NAMES.has(name)), ...desired];
-      if (next.length === current.length && next.every((name, index) => name === current[index])) return;
-      // Do not retry when the host filters the tool out through its own allowlist: the same
-      // observation and requirement would otherwise rewrite an identical loadout every turn.
-      const signature = `${current.join("\u0000")}|${desired.join("\u0000")}`;
-      if (signature === lastToolSyncSignature) return;
-      try {
-        pi.setActiveTools(next);
-      } catch {
-        // Keep the last signature untouched so a later turn retries the write.
+      const want = isModeActive();
+      if (current.includes("ui_design_submit") === want) {
+        filteredToolSignature = "";
         return;
       }
-      lastToolSyncSignature = signature;
+      const next = want ? [...current, "ui_design_submit"] : current.filter((name: string) => !UI_DESIGN_TOOL_NAMES.has(name));
+      const signature = JSON.stringify([want, current]);
+      if (signature === filteredToolSignature) return;
+      try {
+        pi.setActiveTools(next);
+        const observed = pi.getActiveTools();
+        // Suppress repeat writes only if the host actually filtered this request out.
+        filteredToolSignature = Array.isArray(observed) && observed.includes("ui_design_submit") !== want ? signature : "";
+      } catch {
+        filteredToolSignature = "";
+      }
     };
 
     // Per-turn tracking for single automatic continuation nudge (NUDGE_LIMIT = 1).
-    let htmlWritten = false;
+    let prototypeWritten = false;
+    const writtenHtml = new Set<string>();
+    const warnedHtml = new Set<string>();
     let reviewOpened = false;
     let nudges = 0;
 
+    const surfaceState = (next: typeof state, key = reviewKey) => buildUiDesignReviewState(next, { modeActive, reviewKey: key });
+    // Until session_start supplies the branch, an empty in-memory state is not an empty review.
     const publishAll = () => {
-      if (!gui) return;
-      const payload = buildUiDesignReviewState(state, { modeActive });
-      gui.publishState(UI_DESIGN_REVIEW_SURFACE_ID, payload);
+      if (restoredFromSession) gui?.publishState(UI_DESIGN_REVIEW_SURFACE_ID, surfaceState(state));
     };
-
-    const persist = () => {
-      pi.appendEntry?.(UI_DESIGN_ENTRY_TYPE, serializeUiDesignEntry(state));
+    const commit = (next: typeof state, snapshot = false) => {
+      const key = snapshot ? randomUUID() : reviewKey;
+      const payload = surfaceState(next, key); // Validate before changing state or appending history.
+      pi.appendEntry?.(UI_DESIGN_ENTRY_TYPE, serializeUiDesignEntry(next, snapshot));
+      reviewKey = key;
+      state = next;
+      gui?.publishState(UI_DESIGN_REVIEW_SURFACE_ID, payload);
+    };
+    const beginHold = () => {
+      if (!holdActive) gui?.beginReviewHold(UI_DESIGN_REVIEW_SURFACE_ID, { modeId: UI_DESIGN_MODE_ID });
+      holdActive = true;
+    };
+    const settleHold = () => {
+      if (holdActive) gui?.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
+      holdActive = false;
+      submittedThisTurn = false;
     };
 
     const captureCwd = (ctx: any): string => {
@@ -106,102 +134,138 @@ export function createUiDesignExtension() {
       return lastCwd || process.cwd();
     };
 
-    // Re-read the authoritative host mode before publishing, e.g. after a cold session start.
-    const refreshModeActive = () => {
-      if (typeof gui?.getActiveMode !== "function") return;
-      const next = isOwnUiDesignMode(gui.getActiveMode());
-      if (next === modeActive) return;
-      modeActive = next;
-      publishAll();
+    const reconcileReview = () => {
+      if (!modeActive && (state.status === "pending" || state.exitPending)) {
+        settleHold();
+        drafts.clear();
+        commit(state.status === "pending" ? dismissUiDesign(state) : { ...state, exitPending: false });
+      } else {
+        if (modeActive && state.status === "pending") beginHold();
+        publishAll();
+      }
+    };
+
+    const changeMode = (next: boolean) => {
+      if (modeActive !== next) {
+        modeEpoch++;
+        filteredToolSignature = "";
+        modeActive = next;
+      }
+      reconcileReview();
+      syncUiDesignTools();
     };
 
     const restoreFromContext = (ctx: any, force = false) => {
       captureCwd(ctx);
       if (restoredFromSession && !force) return;
       const branch = ctx?.sessionManager?.getBranch?.();
-      if (!Array.isArray(branch)) return;
-      const restored = restoreUiDesignStateFromBranch(branch);
-      restoredFromSession = true;
-      if (restored) {
-        state = restored;
-      }
-      publishAll();
+      if (!Array.isArray(branch) && !force) return;
+      modeEpoch++;
+      reviewKey = randomUUID();
+      drafts.clear();
+      writtenHtml.clear();
+      warnedHtml.clear();
+      settleHold();
+      exitingRevision = null;
+      state = restoreUiDesignStateFromBranch(branch) ?? createInitialUiDesignState();
+      restoredFromSession = Array.isArray(branch);
+      modeActive = isModeActive();
+      reconcileReview();
     };
 
     if (gui) {
-      const parseExpectedRevision = (params: any): number | null =>
-        typeof params?.revision === "number" && Number.isFinite(params.revision)
-          ? params.revision
-          : null;
+      const parseExpectedRevision = (params: any): number | null => {
+        if (params?.reviewKey !== undefined && params.reviewKey !== reviewKey) return NaN;
+        return params?.revision === undefined ? null : Number.isSafeInteger(params.revision) ? params.revision : NaN;
+      };
+      const stale = () => ({ ok: false, alreadySettled: true, status: state.status, revision: state.revision });
 
-      gui.onModeChange((active: boolean, modeId: string | null) => {
-        const nextActive = Boolean(active && modeId === UI_DESIGN_MODE_ID);
-        modeActive = nextActive;
-        if (!nextActive && state.status === "pending") {
-          // 外部手动退出模式时释放审阅挂起，避免会话保持阻塞
-          submittedThisTurn = false;
-          gui.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
-        }
-        publishAll();
-        syncUiDesignTools();
-      });
+      gui.onModeChange((active: boolean, modeId: string | null) => changeMode(Boolean(active && modeId === UI_DESIGN_MODE_ID)));
 
       gui.onCall("approve", async (params: any) => {
+        const expected = parseExpectedRevision(params);
+        const retry = state.status === "approved" && state.exitPending && (expected === null || expected === state.revision);
+        if (!isModeActive() || exitingRevision || !(retry || canApproveUiDesign(state, expected))) return stale();
+        const key = reviewKey;
+        const revision = state.revision;
+        const epoch = modeEpoch;
+        exitingRevision = key;
+        try {
+          if (!retry) {
+            const comment = params?.comment ?? params?.notes ?? params?.feedback ?? "";
+            commit(approveUiDesign(state, comment));
+            drafts.clear();
+            settleHold();
+          }
+          let exited = false;
+          try { exited = await gui.requestModeChange(null); } catch { /* The recorded approval can retry exit. */ }
+          if (key !== reviewKey || (modeEpoch !== epoch && isModeActive())) return stale();
+          if (typeof gui.getActiveMode === "function" ? isModeActive() : !exited && modeActive) {
+            return { ok: false, code: "mode_exit_failed", status: "approved", revision, exitedUiDesignMode: false };
+          }
+          // Hosts need not echo the mode notification.
+          if (modeActive || state.exitPending) changeMode(false);
+          return { ok: true, status: "approved", revision, exitedUiDesignMode: true };
+        } finally {
+          if (exitingRevision === key) exitingRevision = null;
+        }
+      });
+
+      // Scoped by the host's session handle. Read metadata only; never reopen or resubmit a review.
+      gui.onCall("getReviewState", () => restoredFromSession ? surfaceState(state) : null);
+
+      gui.onCall("getPages", (params: any) => {
+        if (parseExpectedRevision(params) !== state.revision) return stale();
+        const offset = params?.offset;
+        if (!Number.isSafeInteger(offset) || offset < 0 || offset > state.pages.length) return { ok: false, error: "Invalid directory offset" };
+        return { ok: true, pages: pageDirectoryChunk(state.pages, offset), total: state.pages.length };
+      });
+
+      gui.onCall("getDrafts", (params: any) => {
+        if (parseExpectedRevision(params) !== state.revision || !isModeActive() || state.status !== "pending") return stale();
+        return { ok: true, pages: Object.fromEntries(drafts) };
+      });
+      gui.onCall("saveDraft", (params: any) => {
+        if (parseExpectedRevision(params) !== state.revision || !isModeActive() || state.status !== "pending") return stale();
+        const { path, draft } = params;
+        if (!state.pages.some((p: { path: string }) => p.path === path)) return { ok: false, error: "Unknown draft page" };
+        if (draft === null) drafts.delete(path);
+        else {
+          if (!Array.isArray(draft?.annotations) || typeof draft.globalComment !== "string" || typeof draft.changeNote !== "string") return { ok: false, error: "Invalid page draft" };
+          let bytes = Buffer.byteLength(JSON.stringify(draft));
+          for (const [other, value] of drafts) if (other !== path) bytes += Buffer.byteLength(JSON.stringify(value));
+          if (bytes > 512 * 1024) return { ok: false, code: "draft_storage_full", error: "Draft storage is full for this revision" };
+          drafts.set(path, draft);
+        }
+        return { ok: true };
+      });
+
+      gui.onCall("getPage", (params: any) => {
         const expectedRevision = parseExpectedRevision(params);
-        if (!canApproveUiDesign(state, expectedRevision)) {
+        const page = getUiDesignPage(state, params?.path, expectedRevision);
+        if (!page) {
           return {
             ok: false,
-            alreadySettled: true,
+            hasPrototype: state.pages.length > 0,
+            alreadySettled:
+              expectedRevision !== null && expectedRevision !== state.revision,
             status: state.status,
             revision: state.revision,
           };
         }
-        const comment =
-          typeof params?.comment === "string"
-            ? params.comment
-            : typeof params?.notes === "string"
-              ? params.notes
-              : typeof params?.feedback === "string"
-                ? params.feedback
-                : "";
-        const implement = params?.implement !== false;
-
-        // 同步提交批准状态，确保双击或桌面/手机双端并发点击只执行一次退出与发消息
-        const approvedState = approveUiDesign(state, comment);
-        state = approvedState;
-        submittedThisTurn = false;
-        persist();
-        publishAll();
-        gui.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
-
-        const exitedUiDesignMode = await gui.requestModeChange(null);
-        if (exitedUiDesignMode) {
-          modeActive = false;
-          publishAll();
-        }
-        // Drop the tool even if the host does not echo onModeChange after the mode exit.
-        syncUiDesignTools();
-
-        const approvalMessage = buildUiDesignApprovalMessage(approvedState, {
-          comment,
-          implement,
-        });
-        if (approvalMessage) {
-          pi.sendUserMessage?.(approvalMessage);
-        }
-
         return {
           ok: true,
-          status: approvedState.status,
-          revision: approvedState.revision,
-          exitedUiDesignMode,
-          implemented: implement,
+          status: state.status,
+          revision: state.revision,
+          path: page.path,
+          title: page.title,
+          html: page.html,
         };
       });
 
       gui.onCall("requestChanges", async (params: any) => {
         const expectedRevision = parseExpectedRevision(params);
-        if (!canRequestUiDesignChanges(state, expectedRevision)) {
+        if (!isModeActive() || !canRequestUiDesignChanges(state, expectedRevision)) {
           return {
             ok: false,
             alreadySettled: true,
@@ -223,14 +287,24 @@ export function createUiDesignExtension() {
           return { ok: false, error: "feedback is required" };
         }
 
-        // 同步更新状态，保持 UI 设计模式开启以便模型继续在 designs/ 迭代同一份 HTML
+        if (typeof pi.sendUserMessage !== "function") return { ok: false, error: "Feedback delivery is unavailable" };
+        const previous = state;
         const nextState = requestUiDesignChanges(state, feedback);
-        state = nextState;
-        submittedThisTurn = false;
-        persist();
-        publishAll();
-        gui.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
-        pi.sendUserMessage?.(buildUiDesignChangesMessage(nextState, feedback, annotationCount));
+        state = nextState; // guard concurrent decisions during delivery
+        try {
+          await pi.sendUserMessage(buildUiDesignChangesMessage(nextState, feedback, annotationCount));
+        } catch (error) {
+          if (state === nextState) {
+            state = previous;
+            reconcileReview();
+          }
+          throw error;
+        }
+        if (state === nextState) {
+          commit(nextState);
+          drafts.clear();
+          settleHold();
+        }
 
         return {
           ok: true,
@@ -241,23 +315,12 @@ export function createUiDesignExtension() {
 
       gui.onCall("dismiss", async (params: any) => {
         const expectedRevision = parseExpectedRevision(params);
-        if (!canDismissUiDesign(state, expectedRevision)) {
-          if (state.status !== "pending") {
-            gui.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
-          }
-          return {
-            ok: true,
-            alreadySettled: true,
-            status: state.status,
-            revision: state.revision,
-          };
+        if (!isModeActive() || !canDismissUiDesign(state, expectedRevision)) {
+          return stale();
         }
-
-        state = dismissUiDesign(state);
-        submittedThisTurn = false;
-        persist();
-        publishAll();
-        gui.settleReviewHold(UI_DESIGN_REVIEW_SURFACE_ID);
+        commit(dismissUiDesign(state));
+        drafts.clear();
+        settleHold();
 
         return {
           ok: true,
@@ -267,24 +330,31 @@ export function createUiDesignExtension() {
       });
     }
 
-    pi.on?.("session_start", (_event: any, ctx: any) => {
-      submittedThisTurn = false;
-      refreshModeActive();
+    const restoreBranch = (_event: any, ctx: any) => {
+      filteredToolSignature = "";
+      loadoutResolved = false;
+      restoredFromSession = false;
+      lastCwd = "";
       restoreFromContext(ctx, true);
       syncUiDesignTools();
-    });
+    };
+    pi.on?.("session_start", restoreBranch);
+    pi.on?.("session_tree", restoreBranch);
 
     pi.on?.("before_agent_start", (event: any, ctx: any) => {
       submittedThisTurn = false;
       restoreFromContext(ctx, false);
-      htmlWritten = false;
+      prototypeWritten = false;
+      writtenHtml.clear();
+      warnedHtml.clear();
       reviewOpened = false;
       nudges = 0;
 
       const active = isModeActive();
-      modeActive = active;
-      syncUiDesignTools();
-      const sections = event?.systemPromptOptions?.sections;
+      if (active !== modeActive) changeMode(active);
+      else syncUiDesignTools();
+      const options = event?.systemPromptOptions;
+      const sections = active && options ? (options.sections ??= {}) : options?.sections;
       if (sections && typeof sections === "object") {
         if (active) {
           sections.picode_ui_design = UI_DESIGN_SYSTEM_PROMPT;
@@ -298,20 +368,32 @@ export function createUiDesignExtension() {
       return { message: startMessage };
     });
 
-    pi.on?.("tool_result", (event: any, ctx: any) => {
-      const cwd = captureCwd(ctx);
-      if (!isModeActive() || event?.isError || event?.parentToolCallId) return;
+    pi.on?.("tool_result", async (event: any, ctx: any) => {
+      if (!isModeActive() || event?.isError) return;
       const name = typeof event?.toolName === "string" ? event.toolName.trim().toLowerCase() : "";
       if (name === "ui_design_submit") {
-        reviewOpened = true;
+        if (!event.parentToolCallId) reviewOpened = true;
         return;
       }
-      if (name === "write" || name === "edit") {
-        const targetPath = extractToolPath(event?.input);
-        if (targetPath && isUiDesignWritePathAllowed(targetPath, cwd)) {
-          htmlWritten = true;
-        }
-      }
+      if (name !== "write" && name !== "edit") return;
+      const path = extractToolPath(event.input), cwd = captureCwd(ctx);
+      if (!path || !isUiDesignWritePathAllowed(path, cwd)) return;
+      if (!event.parentToolCallId) prototypeWritten = true;
+      const html = resolveUiDesignHtmlPath(path, cwd);
+      if (!html) return;
+      writtenHtml.add(html.relativePath);
+      if (warnedHtml.has(html.relativePath)) return;
+      const epoch = modeEpoch;
+      const bytes = name === "write" && typeof event.input.content === "string"
+        ? Buffer.byteLength(event.input.content)
+        : (await stat(html.absolutePath).catch(() => null))?.size;
+      if (bytes === undefined || bytes < UI_DESIGN_MAX_SOURCE_BYTES * 0.75 || epoch !== modeEpoch) return;
+      warnedHtml.add(html.relativePath);
+      const text = `${html.relativePath} now uses ${bytes} bytes (64 KiB HTML source limit). Put the next distinct screen in a linked sibling HTML and share its CSS/JS rather than expanding this file.`;
+      return {
+        content: [...(event.content ?? []), { type: "text", text }],
+        ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
+      };
     });
 
     pi.on?.("turn_end", (event: any) => {
@@ -320,7 +402,7 @@ export function createUiDesignExtension() {
       if (
         !uiDesignShouldContinue({
           enabled: active,
-          htmlWritten,
+          prototypeWritten,
           reviewOpened,
           nudges,
           outcome: event?.outcome,
@@ -346,7 +428,7 @@ export function createUiDesignExtension() {
       };
     });
 
-    pi.on?.("tool_call", () => {
+    pi.on?.("tool_call", async (event: any, ctx: any) => {
       // 同轮中 ui_design_submit 执行后拦截后续工具调用并返回 terminate: true，确保整个 batch 立即终止循环
       if (submittedThisTurn && state.status === "pending") {
         return {
@@ -355,6 +437,23 @@ export function createUiDesignExtension() {
           terminate: true,
         };
       }
+      if (!isModeActive() || (event?.toolName !== "write" && event?.toolName !== "edit")) return;
+      const input = event.input ?? {};
+      const path = extractToolPath(input);
+      if (!path || !/\.html?$/i.test(path)) return;
+      const page = resolveUiDesignHtmlPath(path, captureCwd(ctx));
+      if (!page) return; // The host's path policy remains authoritative.
+      let size: number;
+      if (event.toolName === "write" && typeof input.content === "string") {
+        size = Buffer.byteLength(input.content);
+      } else if (event.toolName === "edit") {
+        const edits = Array.isArray(input.edits) ? input.edits : [input];
+        if (!edits.every((e: any) => typeof e?.oldText === "string" && typeof e?.newText === "string")) return;
+        const delta = edits.reduce((n: number, e: any) => n + Buffer.byteLength(e.newText) - Buffer.byteLength(e.oldText), 0);
+        if (delta <= 0) return; // Allow a legacy oversized page to be reduced in stages.
+        try { size = (await stat(page.absolutePath)).size + delta; } catch { return; }
+      } else return;
+      if (size > UI_DESIGN_MAX_SOURCE_BYTES) return { block: true, reason: sourceSizeError(page.relativePath, size) };
     });
 
     pi.registerTool({
@@ -363,17 +462,17 @@ export function createUiDesignExtension() {
       defaultActive: false,
       executionMode: "sequential",
       description:
-        "Submit a self-contained HTML prototype file under workspace designs/ for offline preview and user element-level annotation, then pause for user review.",
+        "Submit a multi-file prototype under workspace designs/ for offline preview and user element-level annotation, then pause for user review. Submit the entry once after creating the linked screens. Use separate HTML files for distinct screens, relative <a href> navigation and shared CSS/JS. Each source HTML must be <= 64 KiB; smaller single pages are allowed.",
       parameters: Type.Object({
         path: Type.String({
           description:
-            "Workspace-relative path under designs/ ending in .html or .htm (e.g. designs/landing.html)",
+            "Workspace-relative entry HTML path under designs/ ending in .html or .htm (e.g. designs/index.html)",
         }),
         title: Type.Optional(
-          Type.String({ description: "Short human-readable title for the prototype" }),
+          Type.String({ description: "Short title, at most 512 UTF-8 bytes" }),
         ),
         summary: Type.Optional(
-          Type.String({ description: "Optional brief summary of design changes in this revision" }),
+          Type.String({ description: "Brief revision summary, at most 4096 UTF-8 bytes" }),
         ),
       }),
       async execute(
@@ -392,49 +491,59 @@ export function createUiDesignExtension() {
           );
         }
 
-        let fileInfo;
+        if (!gui || !isModeActive()) throw new Error("UI Design Mode must be active to submit a prototype.");
+        const epoch = modeEpoch;
+        for (const [field, limit] of [["title", UI_DESIGN_MAX_TITLE_BYTES], ["summary", UI_DESIGN_MAX_SUMMARY_BYTES]] as const) {
+          if (typeof params[field] === "string" && Buffer.byteLength(params[field]) > limit) {
+            throw new Error(`Prototype ${field} exceeds ${limit} UTF-8 bytes. Shorten it before submitting.`);
+          }
+        }
+
+        let bundled;
         try {
-          fileInfo = await stat(resolved.absolutePath);
-        } catch {
-          throw new Error(`UI prototype file does not exist: ${resolved.relativePath}`);
-        }
-        if (!fileInfo.isFile()) {
-          throw new Error(`UI prototype path is not a regular file: ${resolved.relativePath}`);
-        }
-        if (fileInfo.size === 0) {
-          throw new Error(`UI prototype file is empty: ${resolved.relativePath}`);
-        }
-        if (fileInfo.size > UI_DESIGN_MAX_HTML_BYTES) {
+          bundled = await bundleUiDesignPrototype({
+            entryPath: resolved.relativePath,
+            cwd,
+            signal: _signal,
+          });
+        } catch (error) {
           throw new Error(
-            `UI prototype exceeds the 1.8 MiB preview limit (${fileInfo.size} bytes): ${resolved.relativePath}`,
+            `Cannot bundle UI prototype: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
-
-        const html = await readFile(resolved.absolutePath, "utf8");
-        if (!html.trim()) {
-          throw new Error(`UI prototype file contains only whitespace: ${resolved.relativePath}`);
+        if (!bundled.pages.length) {
+          throw new Error(`UI prototype produced no reviewable pages: ${resolved.relativePath}`);
         }
 
-        state = submitUiDesign(state, {
+        _signal?.throwIfAborted();
+        if (epoch !== modeEpoch || !isModeActive()) throw new Error("UI Design Mode or session changed during submission; no review was opened.");
+        const next = submitUiDesign(state, {
           filePath: resolved.relativePath,
           title: params?.title,
           summary: params?.summary,
-          html,
+          pages: bundled.pages,
         });
+        if (next === state) {
+          throw new Error(`UI prototype could not be submitted: ${resolved.relativePath}`);
+        }
+        commit(next, true);
+        settleHold(); // A superseded pending revision can belong to a different turn.
+        drafts.clear();
         submittedThisTurn = true;
         restoredFromSession = true;
         reviewOpened = true;
-        persist();
-        publishAll();
-
-        gui?.beginReviewHold(UI_DESIGN_REVIEW_SURFACE_ID, { modeId: UI_DESIGN_MODE_ID });
+        beginHold();
         gui?.openSurface(UI_DESIGN_REVIEW_SURFACE_ID);
 
+        const pagePaths = bundled.pages.map((page) => page.path);
+        const included = new Set(pagePaths);
+        const unlinked = [...writtenHtml].filter(path => !included.has(path));
+        const warning = unlinked.length ? ` HTML edited this run but not reachable from the entry: ${unlinked.join(", ")}. Link intended screens with relative <a href> links.` : "";
         return {
           content: [
             {
               type: "text",
-              text: `Submitted UI prototype "${state.title}" (${state.filePath}, revision ${state.revision}) for review. End your turn now and wait for the user to annotate, request changes, or approve.`,
+              text: `Submitted UI prototype "${state.title}" (${state.filePath}, revision ${state.revision}, ${pagePaths.length} page${pagePaths.length === 1 ? "" : "s"}) for review.${warning} End your turn now and wait for the user to annotate, request changes, or approve.`,
             },
           ],
           details: {
@@ -443,14 +552,14 @@ export function createUiDesignExtension() {
             revision: state.revision,
             filePath: state.filePath,
             title: state.title,
-            bytes: Buffer.byteLength(html, "utf8"),
+            pages: pagePaths,
+            unlinked,
+            bytes: bundled.totalBytes,
           },
           terminate: true,
         };
       },
     });
-
-    publishAll();
   };
 }
 

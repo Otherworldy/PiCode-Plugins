@@ -18,7 +18,7 @@ const ZCODE_SDK_DIST = [
   resolve(ROOT, "../../../ZCode/apps/picode-cli/packages/plugin-sdk/dist/index.js");
 
 describe("picode-ui-design manifest", () => {
-  it("declares standard piExtensions, ui-design mode, designs/*.html toolPolicy, and untrusted-html-preview page", () => {
+  it("declares standard piExtensions, ui-design mode, designs/* toolPolicy, and untrusted-html-preview page", () => {
     assert.equal(manifest.name, "picode-ui-design");
     assert.equal(manifest.version, pkg.version);
     assert.equal(manifest.displayName, "UI Design Mode");
@@ -50,12 +50,7 @@ describe("picode-ui-design manifest", () => {
     assert.equal(policy?.readOnly, true);
     assert.equal(policy?.denyShell, true);
     assert.deepEqual(policy?.tools, ["write", "edit", "ui_design_submit"]);
-    assert.deepEqual(policy?.pathPatterns, [
-      "designs/**/*.html",
-      "designs/**/*.htm",
-      "designs/**/*.HTML",
-      "designs/**/*.HTM",
-    ]);
+    assert.deepEqual(policy?.pathPatterns, ["designs/**/*"]);
 
     const review = entries.find((e) => e.id === "ui-design-review");
     assert.equal(review?.kind, "ui");

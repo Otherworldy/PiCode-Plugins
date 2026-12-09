@@ -1,30 +1,55 @@
 # picode-ui-design
 
-Standard PiCode native plugin implementing **UI Design Mode** with strict `designs/*.html` write isolation, offline sandboxed HTML prototype preview, element-level visual annotations, and an approval/revision loop via:
+A native PiCode plugin for creating and reviewing interactive, offline HTML prototypes under `designs/`. Approval does **not** start implementation.
 
-- **Pi Extension** (`extensions/ui-design.ts` + `src/ui-design-state.mjs`): registers the `ui_design_submit` tool with `defaultActive: false` and keeps it in the model's tool loadout **only while UI Design Mode is active** (re-synced through `pi.getActiveTools()` / `pi.setActiveTools()` on mode change, session start, and before each turn), enforces workspace `designs/` HTML path validation, injects UI Design Mode prompt constraints and single-turn automatic continuation (`NUDGE_LIMIT = 1`), persists design revisions to session branch entries (`picode-ui-design`), and coordinates non-blocking review holds and mode exits through `@picode/plugin-sdk` (`getPluginGui(pi)`).
-- **Manifest Contributions** (`.picode-plugin/plugin.json`): declares exclusive `ui-design` session mode (`/ui-design`), strict `designs/**/*.html|htm` + `readOnly` + `denyShell` tool policy (`whenMode: "ui-design"`), isolated review page (`workspace.sidePane.tab`) declaring `platform.untrusted-html-preview` and `page.previewBridge: "ui/bridge-script.asset.js"`, and composer trigger (`session.composer.toolbar`).
-- **Isolated Review Page** (`ui-src/` -> built static `ui/`): React review UI powered by `@plannotator/ui` (Apache-2.0) `HtmlViewer` + `AnnotationToolstrip` (`exportAnnotations`) communicating over PiCode's `picode-native-plugin-page` v1 `MessageChannel` `guiBridge` and `guiRegisterHtmlPreview` protocol under strict CSP (`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; frame-src <previewOrigin>`).
-- **Strict Offline Preview Contract**: prototypes rendered in the child sandboxed `<iframe>` (`sandbox="allow-scripts allow-modals"`, zero network access `connect-src 'none'`, zero external `https:` images/scripts/fonts) MUST be 100% self-contained using inline CSS/JS/SVG or `data:` URIs.
+## Using UI Design Mode
 
-## Compatibility Requirements
+1. Enable **Isolated Offline HTML Preview** in Settings → Plugins. The host must support session modes (M1+) and isolated previews (M2+).
+2. Enter `/ui-design` and describe a screen or workflow. Give each distinct screen its own HTML. For example:
 
-- Requires a PiCode host with **Session Mode Plugin Platform (M1+)** and **Controlled Untrusted HTML Preview Frame (`platform.untrusted-html-preview`, M2+)** support.
-- Installing on older hosts without `whenMode` policy scoping or `platform.untrusted-html-preview` is unsupported: `whenMode` would fail closed as an always-on shell/write restriction, and HTML preview rendering will remain disabled.
-- After installing `picode-ui-design`, grant the **"Isolated Offline HTML Preview"** (`platform.untrusted-html-preview`) capability in Settings -> Plugins to enable prototype rendering.
+   ```text
+   designs/shop/
+     index.html      product list, <a href="detail.html">View product</a>
+     detail.html     product details, <a href="cart.html">Add to cart</a>
+     cart.html       cart, <a href="index.html">Continue shopping</a>
+     app.css         shared styles
+     app.js          local interactions
+   ```
 
-## Mounted Contributions
+3. Submit **once**, e.g. `ui_design_submit({ path: "designs/shop/index.html" })`. The review includes the entry and every page reachable through relative `<a href>` or `<area href>` links, including nested paths and return links. JavaScript-only routes are not discovered. The tool reports HTML edited this run but not linked. A small, single-screen HTML is valid: there is **no minimum page count**.
+4. Switch to **Interact** to follow links and try controls, or **Annotate** to mark elements and text. Each page keeps its own annotations and unfinished notes across page switches and reopening the panel in the same running session. Settling the review, replacing its revision, switching branches or restarting the host clears these temporary drafts.
+5. The review has one primary button. With no annotations, **Finish** approves the prototype and exits UI Design Mode without starting implementation. Add an annotation on any page and the same button becomes **Send back**: it sends feedback grouped by page and keeps the mode active. Removing the last annotation switches it back to **Finish**. For text-only feedback, open **Annotations → Global comment**, type your note and click **Add**. **Dismiss** ends just the review. If an approved review cannot exit the mode, retry the exit without approving again. Manually leaving the mode makes a pending review read-only.
 
-- `ui-design-mode` (`mode`): exclusive session mode (`ui-design`, `/ui-design`).
-- `ui-design-html-only` (`toolPolicy`): `whenMode: "ui-design"`, `readOnly: true`, `denyShell: true`, allowing `write`, `edit`, and `ui_design_submit` strictly for `designs/**/*.html|htm`.
-- `ui-design-review` (`workspace.sidePane.tab`, `renderer: "page"`): interactive HTML review & element annotation tab (`ui/index.html`, `previewBridge: "ui/bridge-script.asset.js"`) with `approve`, `requestChanges`, and `dismiss` write gesture actions.
-- `ui-design-review-trigger` (`session.composer.toolbar`, `renderer: "native"`): composer toolbar button opening `ui-design-review` once a prototype is submitted (`hasPrototype`).
+### If a submitted review does not appear
+
+Open the review from the **original conversation’s toolbar**. The panel reads that session’s review directly if the initial state is missing; **Refresh review** is read-only and does not submit a new revision. If the panel reports a lost connection, close the review tab and any other plugin tabs in the same PiCode window, then reopen it from the toolbar. This matters on desktop 5.0.0-beta.4, where another mounted plugin tab can close the new tab’s communication port. Do not exit the mode or ask the model to regenerate the prototype.
+
+If a draft **could not be loaded**, click **Retry** before annotating. If edits are **only in this panel**, keep it open: retry the save, or use **Send back** once the feedback is ready. Closing or updating the plugin can lose edits that have not been saved.
+
+### Size and offline rules
+
+| Limit | Scope |
+| --- | --- |
+| 64 KiB UTF-8 | Each HTML **source**, before resource inlining. Writes and growing edits are checked; each page gets a split reminder at 48 KiB once per turn. Every linked page is checked again at submit. Split screens or move CSS and JS to shared files instead of minifying the entry. |
+| 1.8 MiB | Each self-contained **bundled page**, including inline resources. |
+| 4 MiB | All bundled pages in a revision combined (a shared asset embedded on two pages counts twice). |
+| 512 / 4096 UTF-8 bytes | Optional submit title / summary. |
+| 64 KiB | Each serialized page-draft save or feedback call (UTF-8, including metadata). Oversized edits stay in the open panel. Drafts share a 512 KiB budget per review. |
+
+Keep stylesheets, classic scripts, images, fonts and media in `designs/`. At submit time the bundler resolves local references, embeds assets, preserves local script scheduling and SVG fragments, and rejects missing files, external resource references it encounters, disallowed embeds and over-budget pages. External hyperlinks are not fetched. This is **not a static audit of arbitrary JavaScript**: runtime network requests such as `fetch`/XHR and workers are unsupported and blocked by the isolated frame's CSP. Do not rely on dynamic module loading, storage, uploads, a backend, or shell execution.
+
+Desktop, tablet and mobile viewport presets give the preview real 1280, 768 and 390 CSS-pixel widths; a narrower review pane scrolls horizontally. Use **Full** to fit the pane.
 
 ## Development
 
-```bash
-npm install
+Requires Node 24.14+ (24.x), npm, and Python 3 for packaging.
+
+```sh
+npm ci
+npx playwright-core install chromium
 npm run build:ui
 npm test
 npm run pack
 ```
+
+`dist/` contains the installable ZIP, SHA-256 and local marketplace catalogue. Browser tests use the project's pinned Playwright and a managed Chromium or system Chrome; set `PICODE_BROWSER_EXECUTABLE_PATH` for another installation. The CI job requires browser tests to run (`PICODE_REQUIRE_BROWSER=1`), builds and tests the shipped UI, then packages it. The real SDK manifest validator additionally runs when a built PiCode checkout is available (set `PICODE_REPO_ROOT`); the plugin's own manifest contract tests always run. See [SPEC.md](SPEC.md) for runtime contracts.

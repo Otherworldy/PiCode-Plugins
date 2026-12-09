@@ -22,13 +22,23 @@ export interface CopyBundle {
   statusApproved: string;
   statusChangesRequested: string;
   statusDismissed: string;
-  sendChanges: string;
-  sendChangesWithCount: (count: number) => string;
-  approveAndImplement: string;
-  finishDesign: string;
+  finish: string;
+  finishTooltip: string;
+  sendBack: string;
+  sendBackTooltip: string;
+  unaddedCommentHint: string;
+  retryExit: string;
+  exitFailed: string;
+  draftRestoreFailed: string;
+  draftSaveFailed: string;
+  draftTooLarge: string;
+  draftStorageFull: string;
+  feedbackTooLarge: string;
+  retry: string;
   dismiss: string;
-  changeNotePlaceholder: string;
-  sendFeedbackNow: string;
+  pageSwitcherLabel: string;
+  pageLoading: string;
+  pageLoadFailed: string;
   cancel: string;
   annotationsTitle: string;
   toggleAnnotations: string;
@@ -40,6 +50,10 @@ export interface CopyBundle {
   closePanel: string;
   toggleTheme: string;
   themeTooltip: (isDark: boolean) => string;
+  reviewSyncing: string;
+  reviewSyncFailed: string;
+  reopenReview: string;
+  refreshReview: string;
   waitingTitle: string;
   waitingSubtitle: string;
   previewUnavailableTitle: string;
@@ -71,13 +85,23 @@ const EN: CopyBundle = {
   statusApproved: "Approved",
   statusChangesRequested: "Changes Requested",
   statusDismissed: "Dismissed",
-  sendChanges: "Send Changes",
-  sendChangesWithCount: (count) => `Send Changes (${count})`,
-  approveAndImplement: "Approve & Implement",
-  finishDesign: "Finish Design",
+  finish: "Finish",
+  finishTooltip: "Approve the prototype and exit UI Design Mode without starting implementation",
+  sendBack: "Send back",
+  sendBackTooltip: "Send annotations from all pages and keep UI Design Mode active",
+  unaddedCommentHint: "Choose Add in the annotations panel to turn your draft into feedback. Finish will discard the draft.",
+  retryExit: "Retry mode exit",
+  exitFailed: "The design is approved, but UI Design Mode is still active. Retry the exit.",
+  draftRestoreFailed: "Could not load this review’s saved drafts. Retry to load them before annotating.",
+  draftSaveFailed: "Some changes are only in this panel. Keep it open and retry saving, or use Send back to send the annotations.",
+  draftTooLarge: "A page draft exceeds the 64 KiB save limit. Keep this panel open. Shorten the notes or remove annotations, then retry.",
+  draftStorageFull: "Drafts for this review exceed the 512 KiB storage limit. Keep this panel open and shorten some notes or remove annotations before retrying.",
+  feedbackTooLarge: "Feedback exceeds the 64 KiB host limit. Shorten the notes or remove some annotations.",
+  retry: "Retry",
   dismiss: "Dismiss",
-  changeNotePlaceholder: "Describe the visual or layout adjustments you want...",
-  sendFeedbackNow: "Send",
+  pageSwitcherLabel: "Prototype page",
+  pageLoading: "Loading prototype page...",
+  pageLoadFailed: "Unable to load this prototype page",
   cancel: "Cancel",
   annotationsTitle: "Annotations",
   toggleAnnotations: "Toggle annotations panel",
@@ -85,13 +109,17 @@ const EN: CopyBundle = {
   addGlobalComment: "Global comment",
   globalCommentPlaceholder: "Add an overall note about this prototype...",
   saveComment: "Add",
-  clearAnnotations: "Clear all",
+  clearAnnotations: "Clear this page’s annotations",
   closePanel: "Close panel",
   toggleTheme: "Toggle color theme",
   themeTooltip: (isDark) => (isDark ? "Switch to light mode" : "Switch to dark mode"),
+  reviewSyncing: "Reading this session’s review…",
+  reviewSyncFailed: "The review state did not arrive",
+  reopenReview: "No need to resubmit. Close this tab and any other plugin tabs in this window, then reopen UI Design Review from the original conversation’s toolbar.",
+  refreshReview: "Refresh review",
   waitingTitle: "Waiting for a UI prototype",
   waitingSubtitle:
-    "Turn on UI Design mode and describe the screen you want. After the agent writes a self-contained HTML prototype under designs/ and calls ui_design_submit, you can inspect and annotate it offline here.",
+    "Turn on UI Design mode and describe the screen you want. After the agent writes a multi-file HTML/CSS prototype under designs/ and calls ui_design_submit, inspect and annotate every linked page here. Approval exits UI Design Mode without starting implementation.",
   previewUnavailableTitle: "Offline HTML preview not enabled",
   previewUnavailableSubtitle:
     "Grant the \"Isolated Offline HTML Preview\" (platform.untrusted-html-preview) capability to picode-ui-design in Settings to render interactive prototypes.",
@@ -123,13 +151,23 @@ const ZH: CopyBundle = {
   statusApproved: "已批准",
   statusChangesRequested: "已发送修改意见",
   statusDismissed: "已关闭",
-  sendChanges: "发送修改意见",
-  sendChangesWithCount: (count) => `发送修改意见 (${count})`,
-  approveAndImplement: "批准并开始实现",
-  finishDesign: "完成设计并退出",
+  finish: "完成",
+  finishTooltip: "批准原型并退出 UI 设计模式，不开始实现",
+  sendBack: "打回",
+  sendBackTooltip: "发送所有页面的批注，请模型修改原型，保留 UI 设计模式",
+  unaddedCommentHint: "还有未添加的批注草稿。要打回，请先在批注面板点「添加」；直接完成会丢弃草稿。",
+  retryExit: "重试退出设计模式",
+  exitFailed: "设计已批准，但尚未退出 UI 设计模式。请重试退出。",
+  draftRestoreFailed: "未能读取本次评审已保存的草稿。请点「重试」，等草稿载入后再标注。",
+  draftSaveFailed: "部分修改还只保存在当前面板。请不要关闭；可以重试保存，或点「打回」发送已添加的批注。",
+  draftTooLarge: "单页草稿超过 64 KiB 暂存上限。请保持面板打开，缩短文字或减少批注后重试。",
+  draftStorageFull: "本次评审的草稿合计超过 512 KiB。请保持面板打开，缩短文字或减少批注后重试。",
+  feedbackTooLarge: "修改意见超过宿主的 64 KiB 上限，请缩短说明或减少批注。",
+  retry: "重试",
   dismiss: "关闭",
-  changeNotePlaceholder: "描述希望调整的布局、配色或交互细节…",
-  sendFeedbackNow: "发送",
+  pageSwitcherLabel: "原型页面",
+  pageLoading: "正在加载原型页面…",
+  pageLoadFailed: "无法加载该原型页面",
   cancel: "取消",
   annotationsTitle: "批注",
   toggleAnnotations: "切换批注面板",
@@ -137,13 +175,17 @@ const ZH: CopyBundle = {
   addGlobalComment: "全局批注",
   globalCommentPlaceholder: "输入对整份 UI 原型的整体意见…",
   saveComment: "添加",
-  clearAnnotations: "清空",
+  clearAnnotations: "清空本页批注",
   closePanel: "关闭面板",
   toggleTheme: "切换浅色/深色主题",
   themeTooltip: (isDark) => (isDark ? "切换为浅色模式" : "切换为深色模式"),
+  reviewSyncing: "正在读取当前会话的评审…",
+  reviewSyncFailed: "未收到当前会话的评审状态",
+  reopenReview: "不需要重新提交。请关闭此标签和本窗口的其他插件标签，再从原会话输入框旁的评审入口重新打开。",
+  refreshReview: "刷新评审",
   waitingTitle: "等待提交 UI 原型",
   waitingSubtitle:
-    "开启 UI 设计模式并描述界面需求。模型在 designs/ 下生成自包含 HTML 并调用 ui_design_submit 后，即可在此离线预览与元素级批注。",
+    "开启 UI 设计模式并描述界面需求。模型在 designs/ 下生成多文件 HTML/CSS 原型并调用 ui_design_submit 后，即可在此离线预览与逐页批注。批准只会结束设计模式，不会自动开始实现。",
   previewUnavailableTitle: "未开启离线 HTML 预览权限",
   previewUnavailableSubtitle:
     "请在设置中为 picode-ui-design 授予「隔离离线 HTML 预览」（platform.untrusted-html-preview）能力以安全渲染交互原型。",

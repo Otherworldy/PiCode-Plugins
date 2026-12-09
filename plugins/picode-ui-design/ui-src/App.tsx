@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
-  CheckCircle2,
   LayoutTemplate,
   Maximize2,
   MessageSquare,
@@ -36,12 +35,15 @@ import {
   connectUiDesignReviewBridge,
   type HostAppearance,
   type PreviewConfig,
+  type ReviewConnection,
   type UiDesignReviewBridge,
   type UiDesignReviewState,
 } from "./bridge";
 import { detectLocale, getCopy } from "./i18n";
+import { EMPTY_DRAFT, useReviewDrafts, type PageDraft } from "./use-review-drafts";
 
 type ViewportPreset = "full" | "desktop" | "tablet" | "mobile";
+type SubmitAction = "approve" | "requestChanges" | "dismiss" | null;
 
 const EMPTY_STATE: UiDesignReviewState = {
   status: "idle",
@@ -49,10 +51,14 @@ const EMPTY_STATE: UiDesignReviewState = {
   filePath: "",
   title: "",
   summary: "",
-  html: "",
-  previousHtml: "",
+  pages: [],
   hasPrototype: false,
 };
+
+const PRIMARY_BUTTON =
+  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50";
+const SECONDARY_BUTTON =
+  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50";
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState<boolean>(() =>
@@ -80,6 +86,11 @@ function getInitialThemeMode(): "light" | "dark" {
   return "dark";
 }
 
+// Older open reviews may also have text from the separate change-note composer.
+function draftComment(draft: PageDraft): string {
+  return [draft.globalComment, draft.changeNote].filter(Boolean).join("\n\n");
+}
+
 function createAnnotationId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -87,16 +98,59 @@ function createAnnotationId(): string {
   return `ann-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function resolvePageHref(href: string, currentPath: string): string | null {
+  const raw = href.trim();
+  if (!raw || raw.startsWith("#")) return null;
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(raw)) return null;
+  const withoutSuffix = raw.split("#")[0].split("?")[0];
+  if (!withoutSuffix) return null;
+  let target = withoutSuffix;
+  try {
+    target = decodeURIComponent(withoutSuffix);
+  } catch {
+    target = withoutSuffix;
+  }
+  target = target.replace(/\\/g, "/");
+  if (target.startsWith("/")) {
+    target = `designs/${target.slice(1)}`;
+  } else if (target !== "designs" && !target.startsWith("designs/")) {
+    const slash = currentPath.lastIndexOf("/");
+    target = `${slash >= 0 ? currentPath.slice(0, slash + 1) : ""}${target}`;
+  }
+  const parts: string[] = [];
+  for (const segment of target.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (parts.length === 0) return null;
+      parts.pop();
+      continue;
+    }
+    parts.push(segment);
+  }
+  const normalized = parts.join("/");
+  return normalized.startsWith("designs/") ? normalized : null;
+}
+
 const UiDesignReviewWorkspace: React.FC = () => {
   const { resolvedMode, setMode: setThemeMode } = useTheme();
   const [design, setDesign] = useState<UiDesignReviewState>(EMPTY_STATE);
-  const [hasHostState, setHasHostState] = useState(false);
+  const [connection, setConnection] = useState<ReviewConnection>("syncing");
   const [previewRegisterFailed, setPreviewRegisterFailed] = useState(false);
   const [hostAppearance, setHostAppearance] = useState<HostAppearance | null>(null);
   const [previewConfig, setPreviewConfig] = useState<PreviewConfig | null>(null);
-  const [connected, setConnected] = useState(false);
 
-  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [activePagePath, setActivePagePath] = useState("");
+  const [pageState, setPageState] = useState<{
+    revision: number;
+    path: string;
+    html: string;
+  } | null>(null);
+  const [pageLoading, setPageLoading] = useState(false);
+  const [pageError, setPageError] = useState<string | null>(null);
+
+  const [directory, setDirectory] = useState<{ key: string; pages: UiDesignReviewState["pages"] } | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [frameStart, setFrameStart] = useState("");
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
   const [isAnnotationsOpen, setIsAnnotationsOpen] = useState(false);
   const [viewport, setViewport] = useState<ViewportPreset>("full");
@@ -105,18 +159,15 @@ const UiDesignReviewWorkspace: React.FC = () => {
   const [annotateModeActive, setAnnotateModeActive] = useState(true);
 
   const [showGlobalComposer, setShowGlobalComposer] = useState(false);
-  const [globalCommentDraft, setGlobalCommentDraft] = useState("");
-  const [showChangeNoteBar, setShowChangeNoteBar] = useState(false);
-  const [changeNoteDraft, setChangeNoteDraft] = useState("");
 
-  const [submitting, setSubmitting] = useState<
-    "approve-implement" | "approve-finish" | "requestChanges" | "dismiss" | null
-  >(null);
+  const [submitting, setSubmitting] = useState<SubmitAction>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const bridgeRef = useRef<UiDesignReviewBridge | null>(null);
   const viewerRef = useRef<ViewerHandle | null>(null);
-  const lastRevisionRef = useRef<number>(0);
+  const lastRevisionRef = useRef("");
+  const pageRequestRef = useRef<number>(0);
+  const activePagePathRef = useRef<string>("");
   const userOverrodeThemeRef = useRef<boolean>(false);
   const submittingRef = useRef<boolean>(false);
 
@@ -136,21 +187,34 @@ const UiDesignReviewWorkspace: React.FC = () => {
   }, [isDark, locale]);
 
   useEffect(() => {
+    activePagePathRef.current = activePagePath;
+  }, [activePagePath]);
+
+  useEffect(() => {
     const bridge = connectUiDesignReviewBridge({
       onState: (next) => {
-        setHasHostState(true);
         setDesign(next);
         setErrorMessage(null);
         setPreviewRegisterFailed(false);
-        if (next.revision !== lastRevisionRef.current) {
-          lastRevisionRef.current = next.revision;
-          setAnnotations([]);
+        const key = next.reviewKey ?? String(next.revision);
+        if (key !== lastRevisionRef.current) {
+          lastRevisionRef.current = key;
+          pageRequestRef.current++;
+          setFrameStart("");
           setSelectedAnnotationId(null);
           setShowGlobalComposer(false);
-          setGlobalCommentDraft("");
-          setShowChangeNoteBar(false);
-          setChangeNoteDraft("");
+          setPageState(null);
+          setPageError(null);
           viewerRef.current?.clearAllHighlights?.();
+          const firstPage = next.filePath || next.pages[0]?.path || "";
+          activePagePathRef.current = firstPage;
+          setActivePagePath(firstPage);
+        } else if (!activePagePathRef.current) {
+          const firstPage = next.filePath || next.pages[0]?.path || "";
+          if (firstPage) {
+            activePagePathRef.current = firstPage;
+            setActivePagePath(firstPage);
+          }
         }
       },
       onAppearance: (appearance) => {
@@ -163,9 +227,7 @@ const UiDesignReviewWorkspace: React.FC = () => {
         setPreviewConfig(config);
         if (config.available) setPreviewRegisterFailed(false);
       },
-      onStatusChange: (isConnected) => {
-        setConnected(isConnected);
-      },
+      onStatusChange: setConnection,
     });
     bridgeRef.current = bridge;
     return () => {
@@ -174,103 +236,61 @@ const UiDesignReviewWorkspace: React.FC = () => {
     };
   }, [setThemeMode]);
 
-  const hasPrototype = Boolean(design.revision > 0 && design.html.trim().length > 0);
-  const isPreviewReady = Boolean(previewConfig?.available && previewConfig.bridgeScriptUrl);
+  const reviewId = design.reviewKey ?? String(design.revision);
+  const pages = directory?.key === reviewId ? directory.pages : design.pages;
+  useEffect(() => {
+    const bridge = bridgeRef.current;
+    const count = design.pageCount ?? design.pages.length;
+    if (!bridge || count <= design.pages.length || (directory?.key === reviewId && directory.pages.length === count)) return;
+    let cancelled = false;
+    void (async () => {
+      const all = [...design.pages];
+      while (!cancelled && all.length < count) {
+        const reply = await bridge.call("getPages", { revision: design.revision, reviewKey: design.reviewKey, offset: all.length });
+        const data = reply.data as { ok?: boolean; pages?: UiDesignReviewState["pages"] };
+        if (reply.outcome !== "ok" || !data?.ok || !data.pages?.length) throw new Error();
+        all.push(...data.pages);
+      }
+      if (!cancelled) setDirectory({ key: reviewId, pages: all });
+    })().catch(() => { if (!cancelled) setErrorMessage(copy.pageLoadFailed); });
+    return () => { cancelled = true; };
+  }, [reviewId, design.revision, design.reviewKey, design.pages, design.pageCount, directory, loadAttempt, copy.pageLoadFailed]);
+  const hasPrototype = Boolean(design.revision > 0 && pages.length > 0);
+  const activePage =
+    pages.find((page) => page.path === activePagePath) ?? pages[0] ?? null;
+  const currentPagePath = activePage?.path ?? activePagePath;
+  const pendingReview = hasPrototype && design.status === "pending" && !!design.modeActive;
+  const isPending = pendingReview && connection === "ready";
+  const canRetryExit = connection === "ready" && !!(design.exitPending && design.modeActive && design.status === "approved");
+  const drafts = useReviewDrafts(bridgeRef, design.revision, design.reviewKey, pendingReview);
+  const currentDraft = drafts.pages[currentPagePath] ?? EMPTY_DRAFT;
+  const { annotations } = currentDraft;
+  const globalCommentDraft = draftComment(currentDraft);
+  const setGlobalCommentDraft = (globalComment: string) =>
+    drafts.update(currentPagePath, d => ({ ...d, globalComment, changeNote: "" }));
+  const annotationCount = useMemo(
+    () => Object.values(drafts.pages).reduce((total, draft) => total + draft.annotations.length, 0),
+    [drafts.pages],
+  );
+  const hasAnnotations = annotationCount > 0;
+  const hasUnaddedComment = !hasAnnotations && Object.values(drafts.pages).some(d => draftComment(d).trim());
+  const pageHtml =
+    pageState &&
+    pageState.revision === design.revision &&
+    pageState.path === currentPagePath
+      ? pageState.html
+      : "";
+  const isPageLoading = hasPrototype && pageLoading && !pageHtml;
+  const isPreviewReady = Boolean(
+    previewConfig?.available && previewConfig.bridgeScriptUrl && pageHtml,
+  );
   const isPreviewBlocked = Boolean(
     hasPrototype &&
       (previewRegisterFailed ||
-        (previewConfig !== null && !isPreviewReady) ||
-        (hasHostState && previewConfig === null)),
+        (previewConfig !== null && !previewConfig.available) ||
+        (connection === "ready" && previewConfig === null)),
   );
-  const isPending = hasPrototype && design.status === "pending";
-  const canInteractActions = isPending && submitting === null;
-
-  const handleToggleTheme = useCallback(() => {
-    userOverrodeThemeRef.current = true;
-    setThemeMode(isDark ? "light" : "dark");
-  }, [isDark, setThemeMode]);
-
-  const handleRegisterHtmlPreview = useCallback(async (documentHtml: string) => {
-    const bridge = bridgeRef.current;
-    if (!bridge) return null;
-    const url = await bridge.registerHtmlPreview(documentHtml);
-    if (!url && documentHtml.trim().length > 0) {
-      setPreviewRegisterFailed(true);
-    }
-    return url;
-  }, []);
-
-  const handleAddAnnotation = useCallback((ann: Annotation) => {
-    setAnnotations((prev) => [...prev, ann]);
-    setSelectedAnnotationId(ann.id);
-    setErrorMessage(null);
-  }, []);
-
-  const handleDeleteAnnotation = useCallback((id: string) => {
-    setAnnotations((prev) => prev.filter((item) => item.id !== id));
-    setSelectedAnnotationId((prev) => (prev === id ? null : prev));
-    viewerRef.current?.removeHighlight?.(id);
-  }, []);
-
-  const handleEditAnnotation = useCallback((id: string, updates: Partial<Annotation>) => {
-    setAnnotations((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...updates } : item)),
-    );
-  }, []);
-
-  const handleClearAnnotations = useCallback(() => {
-    setAnnotations([]);
-    setSelectedAnnotationId(null);
-    viewerRef.current?.clearAllHighlights?.();
-  }, []);
-
-  const handleSelectAnnotation = useCallback((id: string | null) => {
-    setSelectedAnnotationId(id);
-  }, []);
-
-  const handleAddGlobalComment = useCallback(() => {
-    const trimmed = globalCommentDraft.trim();
-    if (!trimmed) return;
-    const ann: Annotation = {
-      id: createAnnotationId(),
-      blockId: "global",
-      startOffset: 0,
-      endOffset: 0,
-      type: AnnotationType.GLOBAL_COMMENT,
-      text: trimmed,
-      originalText: "",
-      createdA: Date.now(),
-      author: "Reviewer",
-      isGlobal: true,
-    };
-    handleAddAnnotation(ann);
-    setGlobalCommentDraft("");
-    setShowGlobalComposer(false);
-  }, [globalCommentDraft, handleAddAnnotation]);
-
-  const buildStructuredFeedback = useCallback(
-    (freeformNote?: string) => {
-      const parts: string[] = [];
-      if (annotations.length > 0) {
-        const exported = exportAnnotations(
-          [],
-          annotations,
-          [],
-          "UI Design Feedback",
-          "UI prototype",
-        ).trim();
-        if (exported && exported !== "No changes detected.") {
-          parts.push(exported);
-        }
-      }
-      const trimmedNote = (freeformNote ?? "").trim();
-      if (trimmedNote) {
-        parts.push(parts.length > 0 ? `${copy.userNotesHeading}\n\n${trimmedNote}` : trimmedNote);
-      }
-      return parts.join("\n\n").trim();
-    },
-    [annotations, copy.userNotesHeading],
-  );
+  const canInteractActions = isPending && drafts.ready && submitting === null;
 
   const extractCallFailure = useCallback(
     (res: { outcome?: string; message?: string; code?: string; data?: unknown }) => {
@@ -285,9 +305,11 @@ const UiDesignReviewWorkspace: React.FC = () => {
           ok?: boolean;
           error?: string;
           alreadySettled?: boolean;
+          code?: string;
           status?: string;
         };
         if (data.ok === false) {
+          if (data.code === "mode_exit_failed") return copy.exitFailed;
           return (
             data.error ||
             (data.alreadySettled ? copy.errAlreadySettled(data.status) : copy.errRejected)
@@ -299,68 +321,211 @@ const UiDesignReviewWorkspace: React.FC = () => {
     [copy],
   );
 
-  const callApprove = useCallback(
-    async (implement: boolean) => {
-      if (!bridgeRef.current || submittingRef.current || !isPending) return;
-      submittingRef.current = true;
-      setSubmitting(implement ? "approve-implement" : "approve-finish");
-      setErrorMessage(null);
-      try {
-        const res = await bridgeRef.current.call("approve", {
-          revision: design.revision,
-          implement,
-        });
+  useEffect(() => {
+    if (!hasPrototype || !design.revision || !currentPagePath) {
+      setPageState(null);
+      setPageLoading(false);
+      setPageError(null);
+      return;
+    }
+    const bridge = bridgeRef.current;
+    if (!bridge) return;
+    const request = ++pageRequestRef.current;
+    let cancelled = false;
+    setPageLoading(true);
+    setPageError(null);
+    void bridge
+      .call("getPage", { revision: design.revision, reviewKey: design.reviewKey, path: currentPagePath })
+      .then((res) => {
+        if (cancelled || request !== pageRequestRef.current) return;
         const failure = extractCallFailure(res);
         if (failure) {
-          setErrorMessage(copy.actionFailed(failure));
+          setPageError(failure);
           return;
         }
-        setAnnotations([]);
-        setSelectedAnnotationId(null);
-        setShowChangeNoteBar(false);
-        setChangeNoteDraft("");
-        viewerRef.current?.clearAllHighlights?.();
-        bridgeRef.current.close("approved");
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(null);
-      }
+        const data = res.data as {
+          ok?: boolean;
+          html?: string;
+          path?: string;
+          error?: string;
+        };
+        if (data?.ok && typeof data.html === "string" && data.html.length > 0) {
+          const resolvedPath =
+            typeof data.path === "string" && data.path.trim()
+              ? data.path.trim()
+              : currentPagePath;
+          setPageState({ revision: design.revision, path: resolvedPath, html: data.html });
+          if (resolvedPath !== activePagePathRef.current) {
+            activePagePathRef.current = resolvedPath;
+            setActivePagePath(resolvedPath);
+          }
+        } else {
+          setPageError(data?.error || copy.pageLoadFailed);
+        }
+      })
+      .finally(() => {
+        if (!cancelled && request === pageRequestRef.current) {
+          setPageLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    copy.pageLoadFailed,
+    currentPagePath,
+    design.reviewKey,
+    loadAttempt,
+    design.revision,
+    extractCallFailure,
+    hasPrototype,
+  ]);
+
+  const handleToggleTheme = useCallback(() => {
+    userOverrodeThemeRef.current = true;
+    setThemeMode(isDark ? "light" : "dark");
+  }, [isDark, setThemeMode]);
+
+  const handleRegisterHtmlPreview = useCallback(async (documentHtml: string) => {
+    const bridge = bridgeRef.current;
+    if (!bridge) return null;
+    const key = lastRevisionRef.current, path = activePagePathRef.current;
+    const url = await bridge.registerHtmlPreview(documentHtml);
+    if (!url && key === lastRevisionRef.current && path === activePagePathRef.current && documentHtml.trim()) {
+      setPreviewRegisterFailed(true);
+    }
+    return url;
+  }, []);
+
+  const updatePageAnnotations = useCallback(
+    (path: string, updater: (previous: Annotation[]) => Annotation[]) => {
+      if (!path) return;
+      drafts.update(path, previous => ({ ...previous, annotations: updater(previous.annotations) }), true);
     },
-    [copy, design.revision, extractCallFailure, isPending],
+    [drafts.update],
   );
 
+  const handleAddAnnotation = useCallback(
+    (annotation: Annotation) => {
+      if (!currentPagePath) return;
+      updatePageAnnotations(currentPagePath, (previous) => [...previous, annotation]);
+      setSelectedAnnotationId(annotation.id);
+      setErrorMessage(null);
+    },
+    [currentPagePath, updatePageAnnotations],
+  );
+
+  const handleDeleteAnnotation = useCallback(
+    (id: string) => {
+      if (!currentPagePath) return;
+      updatePageAnnotations(currentPagePath, (previous) =>
+        previous.filter((item) => item.id !== id),
+      );
+      setSelectedAnnotationId((previous) => (previous === id ? null : previous));
+      viewerRef.current?.removeHighlight?.(id);
+    },
+    [currentPagePath, updatePageAnnotations],
+  );
+
+  const handleEditAnnotation = useCallback(
+    (id: string, updates: Partial<Annotation>) => {
+      if (!currentPagePath) return;
+      updatePageAnnotations(currentPagePath, (previous) =>
+        previous.map((item) => (item.id === id ? { ...item, ...updates } : item)),
+      );
+    },
+    [currentPagePath, updatePageAnnotations],
+  );
+
+  const handleClearAnnotations = useCallback(() => {
+    updatePageAnnotations(currentPagePath, () => []);
+    setSelectedAnnotationId(null);
+    viewerRef.current?.clearAllHighlights?.();
+  }, [currentPagePath, updatePageAnnotations]);
+
+  const handleSelectAnnotation = useCallback((id: string | null) => {
+    setSelectedAnnotationId(id);
+  }, []);
+
+  const handleAddGlobalComment = useCallback(() => {
+    const trimmed = globalCommentDraft.trim();
+    if (!trimmed) return;
+    const annotation: Annotation = {
+      id: createAnnotationId(),
+      blockId: "global",
+      startOffset: 0,
+      endOffset: 0,
+      type: AnnotationType.GLOBAL_COMMENT,
+      text: trimmed,
+      originalText: "",
+      createdA: Date.now(),
+      author: "Reviewer",
+      isGlobal: true,
+    };
+    drafts.update(currentPagePath, d => ({ ...d, globalComment: "", changeNote: "", annotations: [...d.annotations, annotation] }), true);
+    setSelectedAnnotationId(annotation.id);
+    setShowGlobalComposer(false);
+  }, [globalCommentDraft, currentPagePath, drafts.update]);
+
+  const buildStructuredFeedback = useCallback(
+    () => {
+      const parts: string[] = [];
+      for (const [path, draft] of Object.entries(drafts.pages)) {
+        if (draft.annotations.length) parts.push(exportAnnotations(
+          [], draft.annotations, [], `UI Design Feedback — ${path}`, "UI prototype",
+        ).trim());
+        const note = draftComment(draft).trim();
+        if (note) parts.push(`${copy.userNotesHeading} — ${path}\n\n${note}`);
+      }
+      return parts.join("\n\n").trim();
+    },
+    [drafts.pages, copy.userNotesHeading],
+  );
+
+  const callApprove = useCallback(async () => {
+    if (!bridgeRef.current || submittingRef.current || !(isPending || canRetryExit)) return;
+    submittingRef.current = true;
+    setSubmitting("approve");
+    setErrorMessage(null);
+    try {
+      const res = await bridgeRef.current.call("approve", { revision: design.revision, reviewKey: design.reviewKey });
+      if (lastRevisionRef.current !== reviewId) return;
+      const failure = extractCallFailure(res);
+      if (failure) { setErrorMessage(copy.actionFailed(failure)); return; }
+      bridgeRef.current?.close("approved");
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(null);
+    }
+  }, [copy, design.revision, design.reviewKey, extractCallFailure, isPending, canRetryExit, reviewId]);
+
   const callRequestChanges = useCallback(
-    async (freeformNote?: string) => {
-      const feedback = buildStructuredFeedback(freeformNote);
+    async () => {
+      const feedback = buildStructuredFeedback();
       if (!bridgeRef.current || submittingRef.current || !isPending || !feedback) return;
       submittingRef.current = true;
       setSubmitting("requestChanges");
       setErrorMessage(null);
       try {
-        const res = await bridgeRef.current.call("requestChanges", {
-          revision: design.revision,
-          feedback,
-          annotationCount: annotations.length,
-        });
+        const params = { revision: design.revision, reviewKey: design.reviewKey, feedback, annotationCount };
+        const res = await bridgeRef.current.call("requestChanges", params);
+        if (lastRevisionRef.current !== reviewId) return;
+        if (res.code === "params_too_large") {
+          setErrorMessage(copy.feedbackTooLarge);
+          return;
+        }
         const failure = extractCallFailure(res);
         if (failure) {
           setErrorMessage(copy.actionFailed(failure));
           return;
         }
-        setAnnotations([]);
-        setSelectedAnnotationId(null);
-        setShowGlobalComposer(false);
-        setGlobalCommentDraft("");
-        setShowChangeNoteBar(false);
-        setChangeNoteDraft("");
-        viewerRef.current?.clearAllHighlights?.();
-        bridgeRef.current.close("changes_requested");
+        bridgeRef.current?.close("changes_requested");
       } finally {
         submittingRef.current = false;
         setSubmitting(null);
       }
     },
-    [annotations.length, buildStructuredFeedback, copy, design.revision, extractCallFailure, isPending],
+    [annotationCount, buildStructuredFeedback, copy, design.revision, design.reviewKey, extractCallFailure, isPending, reviewId],
   );
 
   const callDismiss = useCallback(async () => {
@@ -369,41 +534,45 @@ const UiDesignReviewWorkspace: React.FC = () => {
     setSubmitting("dismiss");
     setErrorMessage(null);
     try {
-      const res = await bridgeRef.current.call("dismiss", { revision: design.revision });
+      const res = await bridgeRef.current.call("dismiss", { revision: design.revision, reviewKey: design.reviewKey });
+      if (lastRevisionRef.current !== reviewId) return;
       const failure = extractCallFailure(res);
       if (failure) {
         setErrorMessage(copy.actionFailed(failure));
         return;
       }
-      bridgeRef.current.close("dismissed");
+      bridgeRef.current?.close("dismissed");
     } finally {
       submittingRef.current = false;
       setSubmitting(null);
     }
-  }, [copy, design.revision, extractCallFailure, isPending]);
+  }, [copy, design.revision, design.reviewKey, extractCallFailure, isPending, reviewId]);
 
-  const handleSendChangesClick = useCallback(() => {
-    if (!canInteractActions) return;
-    if (annotations.length > 0 && !showChangeNoteBar) {
-      void callRequestChanges();
-      return;
-    }
-    if (showChangeNoteBar) {
-      const combined = buildStructuredFeedback(changeNoteDraft);
-      if (combined) {
-        void callRequestChanges(changeNoteDraft);
-      }
-      return;
-    }
-    setShowChangeNoteBar(true);
-  }, [
-    annotations.length,
-    buildStructuredFeedback,
-    callRequestChanges,
-    canInteractActions,
-    changeNoteDraft,
-    showChangeNoteBar,
-  ]);
+  const handleSelectPage = useCallback((path: string, start = "") => {
+    if (!path) return;
+    setFrameStart(start);
+    if (path === activePagePathRef.current) return;
+    activePagePathRef.current = path;
+    setActivePagePath(path);
+    setSelectedAnnotationId(null);
+    setShowGlobalComposer(false);
+    setPreviewRegisterFailed(false);
+    viewerRef.current?.clearAllHighlights?.();
+  }, []);
+
+  const handleOpenLink = useCallback(
+    (href: string, frame?: { reload(search: string, hash: string): boolean }) => {
+      const current = activePagePathRef.current;
+      const target = href.startsWith("?") ? current : resolvePageHref(href, current);
+      if (!target || !pages.some((page) => page.path === target)) return;
+      const suffix = href.match(/[?#].*$/)?.[0] ?? "";
+      if (target === current && frame) {
+        const hashAt = suffix.indexOf("#");
+        frame.reload(hashAt < 0 ? suffix : suffix.slice(0, hashAt), hashAt < 0 ? "" : suffix.slice(hashAt));
+      } else handleSelectPage(target, suffix);
+    },
+    [handleSelectPage, pages],
+  );
 
   const settledStatusBadge = useMemo(() => {
     if (!hasPrototype || design.status === "pending" || design.status === "idle") return null;
@@ -504,7 +673,7 @@ const UiDesignReviewWorkspace: React.FC = () => {
                   type="button"
                   data-testid="annotate-mode-toggle"
                   aria-pressed={annotateModeActive}
-                  onClick={() => setAnnotateModeActive((v) => !v)}
+                  onClick={() => setAnnotateModeActive((value) => !value)}
                   className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors ${
                     annotateModeActive
                       ? "border-primary/40 bg-primary/12 text-primary"
@@ -539,12 +708,12 @@ const UiDesignReviewWorkspace: React.FC = () => {
                   }`}
                 >
                   <MessageSquare className="size-3.5" />
-                  {annotations.length > 0 ? (
+                  {annotationCount > 0 ? (
                     <span
                       data-testid="annotations-count"
                       className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-primary/15 px-1 font-mono text-[10px] font-semibold tabular-nums text-primary"
                     >
-                      {annotations.length}
+                      {annotationCount}
                     </span>
                   ) : null}
                 </button>
@@ -569,7 +738,7 @@ const UiDesignReviewWorkspace: React.FC = () => {
       {/* Secondary Action & Toolstrip Bar */}
       {hasPrototype ? (
         <div className="z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-card/40 px-3 py-1.5">
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <AnnotationToolstrip
               inputMethod={inputMethod}
               onInputMethodChange={setInputMethod}
@@ -578,57 +747,53 @@ const UiDesignReviewWorkspace: React.FC = () => {
               compact={true}
               showHelpLink={false}
             />
+            {pages.length > 1 ? (
+              <select
+                data-testid="page-switcher"
+                aria-label={copy.pageSwitcherLabel}
+                title={activePage?.path}
+                value={activePage?.path ?? ""}
+                onChange={(event) => handleSelectPage(event.target.value)}
+                className="h-7 max-w-[220px] cursor-pointer rounded-md border border-border/60 bg-card px-2 text-xs text-foreground focus:border-primary focus:outline-none"
+              >
+                {pages.map((page) => (
+                  <option key={page.path} value={page.path}>
+                    {page.title || page.path}
+                  </option>
+                ))}
+              </select>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {isPending ? (
+            {canRetryExit ? (
+              <button type="button" data-testid="action-retry-exit" disabled={submitting !== null} onClick={() => void callApprove()} className={PRIMARY_BUTTON}>{copy.retryExit}</button>
+            ) : isPending ? (
               <>
                 <button
                   type="button"
-                  data-testid="action-request-changes"
+                  data-testid="review-decision"
+                  title={hasAnnotations ? copy.sendBackTooltip : copy.finishTooltip}
+                  aria-describedby={hasUnaddedComment ? "draft-choice-hint" : undefined}
                   disabled={!canInteractActions}
-                  onClick={handleSendChangesClick}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={hasAnnotations ? callRequestChanges : callApprove}
+                  className={PRIMARY_BUTTON}
                 >
-                  <Send className="size-3.5" />
-                  <span>
-                    {annotations.length > 0
-                      ? copy.sendChangesWithCount(annotations.length)
-                      : copy.sendChanges}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="action-approve-implement"
-                  disabled={!canInteractActions}
-                  onClick={() => void callApprove(true)}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <CheckCircle2 className="size-3.5" />
-                  <span>{copy.approveAndImplement}</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="action-approve-finish"
-                  disabled={!canInteractActions}
-                  onClick={() => void callApprove(false)}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border/80 bg-muted/50 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Check className="size-3.5" />
-                  <span>{copy.finishDesign}</span>
+                  {hasAnnotations ? <Send className="size-3.5" /> : <Check className="size-3.5" />}
+                  <span>{hasAnnotations ? copy.sendBack : copy.finish}</span>
                 </button>
 
                 <button
                   type="button"
                   data-testid="action-dismiss"
-                  disabled={!canInteractActions}
+                  title={copy.dismiss}
+                  aria-label={copy.dismiss}
+                  disabled={submitting !== null}
                   onClick={() => void callDismiss()}
                   className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <X className="size-3.5" />
-                  <span>{copy.dismiss}</span>
+                  <span className="hidden sm:inline">{copy.dismiss}</span>
                 </button>
               </>
             ) : settledStatusBadge ? (
@@ -644,64 +809,25 @@ const UiDesignReviewWorkspace: React.FC = () => {
         </div>
       ) : null}
 
-      {/* Freeform Change Note Bar (shown when clicking Send Changes with 0 annotations) */}
-      {isPending && showChangeNoteBar ? (
-        <div
-          data-testid="change-note-bar"
-          className="z-20 flex shrink-0 items-center gap-2 border-b border-border/60 bg-muted/40 px-3 py-2"
-        >
-          <input
-            type="text"
-            data-testid="change-note-input"
-            value={changeNoteDraft}
-            onChange={(e) => setChangeNoteDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && buildStructuredFeedback(changeNoteDraft)) {
-                e.preventDefault();
-                void callRequestChanges(changeNoteDraft);
-              } else if (e.key === "Escape") {
-                setShowChangeNoteBar(false);
-              }
-            }}
-            placeholder={copy.changeNotePlaceholder}
-            className="h-7 min-w-0 flex-1 rounded-md border border-border bg-card px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
-          />
-          <button
-            type="button"
-            data-testid="change-note-submit"
-            disabled={submitting !== null || !buildStructuredFeedback(changeNoteDraft)}
-            onClick={() => void callRequestChanges(changeNoteDraft)}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Send className="size-3" />
-            <span>{copy.sendFeedbackNow}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShowChangeNoteBar(false);
-              setChangeNoteDraft("");
-            }}
-            className="inline-flex h-7 cursor-pointer items-center rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            {copy.cancel}
-          </button>
-        </div>
+      {isPending && hasUnaddedComment ? (
+        <p id="draft-choice-hint" className="shrink-0 border-b border-border/50 px-4 py-1.5 text-xs text-muted-foreground">
+          {copy.unaddedCommentHint}
+        </p>
       ) : null}
 
       {/* Error banner */}
-      {errorMessage ? (
+      {errorMessage || drafts.problem ? (
         <div
           role="alert"
           className="flex shrink-0 items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/10 px-4 py-2 text-xs text-destructive"
         >
-          <span className="truncate">{errorMessage}</span>
+          <span>{errorMessage || (drafts.problem && copy[drafts.problem])}</span>
           <button
             type="button"
-            onClick={() => setErrorMessage(null)}
+            onClick={() => { if (errorMessage) setErrorMessage(null); else drafts.retry(); }}
             className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-destructive/15"
           >
-            {copy.dismissError}
+            {errorMessage ? copy.dismissError : copy.retry}
           </button>
         </div>
       ) : null}
@@ -709,18 +835,29 @@ const UiDesignReviewWorkspace: React.FC = () => {
       {/* Main Content Stage + Right Annotations Panel */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center overflow-auto bg-surface-0">
-          {!hasPrototype ? (
+          {connection !== "ready" || !hasPrototype ? (
             <div
+              role="status"
               className="flex max-w-md flex-col items-center rounded-2xl border border-border/50 bg-card px-8 py-10 text-center shadow-sm"
-              data-testid="design-empty-state"
+              data-testid={connection === "ready" ? "design-empty-state" : `review-${connection}-state`}
             >
               <div className="mb-4 flex size-10 items-center justify-center rounded-xl border border-border/60 bg-muted/50 text-muted-foreground">
                 <LayoutTemplate className="size-5" />
               </div>
-              <h2 className="text-sm font-semibold text-foreground">{copy.waitingTitle}</h2>
-              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                {copy.waitingSubtitle}
-              </p>
+              <h2 className="text-sm font-semibold text-foreground">
+                {connection === "ready" ? copy.waitingTitle : connection === "syncing" ? copy.reviewSyncing
+                  : connection === "closed" ? copy.errDisconnected : copy.reviewSyncFailed}
+              </h2>
+              {connection !== "syncing" ? (
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  {connection === "ready" ? copy.waitingSubtitle : copy.reopenReview}
+                </p>
+              ) : null}
+              {connection === "ready" || connection === "unavailable" ? (
+                <button type="button" className={SECONDARY_BUTTON + " mt-3"} onClick={() => bridgeRef.current?.refreshState()}>
+                  {copy.refreshReview}
+                </button>
+              ) : null}
             </div>
           ) : isPreviewBlocked ? (
             <div
@@ -738,10 +875,30 @@ const UiDesignReviewWorkspace: React.FC = () => {
                   ? copy.previewRegisterFailed
                   : copy.previewUnavailableSubtitle}
               </p>
+              {previewRegisterFailed ? <button type="button" className={SECONDARY_BUTTON} onClick={() => setPreviewRegisterFailed(false)}>{copy.retry}</button> : null}
+            </div>
+          ) : pageError ? (
+            <div
+              className="flex max-w-md flex-col items-center rounded-2xl border border-warning/30 bg-card px-8 py-10 text-center shadow-sm"
+              data-testid="page-error-state"
+            >
+              <div className="mb-4 flex size-10 items-center justify-center rounded-xl border border-warning/40 bg-warning/10 text-warning">
+                <ShieldAlert className="size-5" />
+              </div>
+              <h2 className="text-sm font-semibold text-foreground">{copy.pageLoadFailed}</h2>
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{pageError}</p>
+              <button type="button" className={SECONDARY_BUTTON} onClick={() => setLoadAttempt(n => n + 1)}>{copy.retry}</button>
+            </div>
+          ) : isPageLoading ? (
+            <div
+              className="flex items-center gap-2 text-xs text-muted-foreground"
+              data-testid="page-loading-state"
+            >
+              <span>{copy.pageLoading}</span>
             </div>
           ) : isPreviewReady ? (
             <div
-              className={`flex h-full w-full justify-center ${
+              className={`h-full w-full overflow-auto ${
                 viewport === "full" ? "" : "p-4"
               }`}
             >
@@ -756,9 +913,12 @@ const UiDesignReviewWorkspace: React.FC = () => {
               >
                 <HtmlViewer
                   ref={viewerRef}
-                  rawHtml={design.html}
+                  rawHtml={pageHtml}
+                  frameStart={frameStart}
+                  pageNavigation={true}
                   bridgeScriptUrl={previewConfig.bridgeScriptUrl}
                   frameUrl={handleRegisterHtmlPreview}
+                  onOpenLink={handleOpenLink}
                   annotations={annotations}
                   onAddAnnotation={handleAddAnnotation}
                   onSelectAnnotation={handleSelectAnnotation}
@@ -767,7 +927,7 @@ const UiDesignReviewWorkspace: React.FC = () => {
                   inputMethod={inputMethod}
                   annotateModeActive={annotateModeActive}
                   onAnnotateModeExit={() => setAnnotateModeActive(false)}
-                  onAnnotateModeToggle={() => setAnnotateModeActive((v) => !v)}
+                  onAnnotateModeToggle={() => setAnnotateModeActive((value) => !value)}
                   fullViewport={true}
                   hideControls={true}
                   allowCommentImages={false}
@@ -781,7 +941,7 @@ const UiDesignReviewWorkspace: React.FC = () => {
               className="flex items-center gap-2 text-xs text-muted-foreground"
               data-testid="preview-connecting-state"
             >
-              <span>{connected ? copy.panelTitle : copy.waitingTitle}</span>
+              <span>{copy.pageLoading}</span>
             </div>
           )}
         </main>
@@ -839,7 +999,7 @@ const UiDesignReviewWorkspace: React.FC = () => {
 
               {canInteractActions ? (
                 <div className="shrink-0 border-b border-border/50 p-2">
-                  {showGlobalComposer ? (
+                  {showGlobalComposer || !!globalCommentDraft ? (
                     <div className="flex flex-col gap-2">
                       <DecisionNoteField
                         text={globalCommentDraft}

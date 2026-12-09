@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import http from "node:http";
-import { createRequire } from "node:module";
+import { chromium } from "playwright-core";
+import { bundleUiDesignPrototype } from "../src/ui-design-bundle.mjs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
@@ -47,6 +48,21 @@ function walkFiles(dir, base = dir) {
     else out.push(full.slice(base.length + 1).replace(/\\/g, "/"));
   }
   return out;
+}
+
+function browserExecutable(t) {
+  const override = process.env.PICODE_BROWSER_EXECUTABLE_PATH;
+  const candidates = override ? [override] : [
+    chromium.executablePath(),
+    ...(process.platform === "win32" ? [join(process.env.PROGRAMFILES || "C:/Program Files", "Google/Chrome/Application/chrome.exe")] : []),
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium", "/usr/bin/google-chrome",
+  ];
+  const found = candidates.find(p => existsSync(p));
+  if (found) return found;
+  const message = "Install Chromium with npx playwright-core install chromium or set PICODE_BROWSER_EXECUTABLE_PATH";
+  if (override || process.env.CI === "true" || process.env.PICODE_REQUIRE_BROWSER === "1") throw new Error(message);
+  t.skip(message);
+  return null;
 }
 
 const scratch = [];
@@ -107,6 +123,7 @@ describe("picode-ui-design UI CSP & packaging", () => {
     assert.ok(existsSync(first.zip));
     assert.equal(first.sha256, second.sha256);
     assert.equal(first.sha256, createHash("sha256").update(readFileSync(first.zip)).digest("hex"));
+    assert.equal(readFileSync(`${first.zip}.sha256`, "utf8"), `${first.sha256}  picode-ui-design-${version}.zip\n`);
 
     const listing = execFileSync(
       "python",
@@ -125,6 +142,7 @@ describe("picode-ui-design UI CSP & packaging", () => {
     assert.ok(listing.includes("README.md"));
     assert.ok(listing.includes("extensions/ui-design.ts"));
     assert.ok(listing.includes("src/ui-design-state.mjs"));
+    assert.ok(listing.includes("src/ui-design-bundle.mjs"));
     assert.ok(listing.includes("ui/index.html"));
     assert.ok(listing.includes("ui/bridge-script.asset.js"));
     assert.ok(listing.some((entry) => entry.startsWith("ui/assets/") && entry.endsWith(".js")));
@@ -140,27 +158,8 @@ describe("picode-ui-design UI CSP & packaging", () => {
   });
 
   it("renders inside strict-CSP nested iframes with offline preview, annotations, plannotator-frame-gone recovery, and approval", async (t) => {
-    const zcodeUiPkg = [
-      process.env.PICODE_REPO_ROOT
-        ? resolve(process.env.PICODE_REPO_ROOT, "packages/ui/package.json")
-        : "",
-      resolve(ROOT, "../../../ZCode/packages/ui/package.json"),
-      resolve(ROOT, "../../ZCode/packages/ui/package.json"),
-    ].find((candidate) => candidate && existsSync(candidate)) ?? "";
-    const chromePath = "C:/Program Files/Google/Chrome/Application/chrome.exe";
-    if (!existsSync(zcodeUiPkg) || !existsSync(chromePath)) {
-      t.skip("Playwright/Chrome browser environment not available");
-      return;
-    }
-
-    const requireFromZcode = createRequire(zcodeUiPkg);
-    let chromium;
-    try {
-      ({ chromium } = requireFromZcode("playwright-core"));
-    } catch {
-      t.skip("playwright-core unavailable");
-      return;
-    }
+    const chromePath = browserExecutable(t);
+    if (!chromePath) return;
 
     const token = "C".repeat(43);
     const bridgeToken = "B".repeat(43);
@@ -281,7 +280,7 @@ describe("picode-ui-design UI CSP & packaging", () => {
 
     const frameOrigin = `http://127.0.0.1:${frameServer.address().port}`;
     const iframeUrl = `${frameOrigin}/page/1/${instanceId}/${token}/ui/index.html`;
-    const sampleHtml = `<!doctype html>
+    const heroSource = `<!doctype html>
 <html>
 <head>
 <style>
@@ -295,7 +294,8 @@ describe("picode-ui-design UI CSP & packaging", () => {
     <h1 id="hero-title">Offline Design Prototype</h1>
     <p id="hero-desc">Self-contained prototype content for annotation.</p>
     <button id="cta-btn" type="button">Launch Demo</button>
-    <img id="blocked-remote" alt="remote" src="https://example.invalid/blocked.png" width="24" height="24" />
+    <a href="settings.html?view=full#settings-title">Settings</a>
+    <!-- runtime-policy-probe -->
   </section>
   <script>
     document.getElementById("cta-btn").addEventListener("click", function () {
@@ -305,20 +305,54 @@ describe("picode-ui-design UI CSP & packaging", () => {
 </body>
 </html>`;
 
+    const settingsSource = `<!doctype html>
+<html>
+<head>
+<style>
+  body { font-family: sans-serif; padding: 24px; background: #101218; color: #f4f4f6; }
+</style>
+</head>
+<body>
+  <h2 id="settings-title">Settings Page</h2>
+  <button id="save">Save</button><span id="query"></span>
+  <svg width="32" height="32"><use id="sprite-icon" href="icons.svg#square"></use></svg>
+  <img id="responsive-icon" srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw== 1x" alt="">
+  <a id="back-link" href="hero.html">Back to hero</a>
+</body>
+</html>`;
+
+    // Exercise real bundled pages, not a handwritten approximation of the inliner.
+    const ws = mkdtempSync(join(tmpdir(), "picode-browser-prototype-"));
+    scratch.push(ws);
+    mkdirSync(join(ws, "designs"));
+    writeFileSync(join(ws, "designs/hero.html"), heroSource);
+    writeFileSync(join(ws, "designs/settings.html"), settingsSource.replace("<head>", '<head><script defer src="settings.js"></script>'));
+    writeFileSync(join(ws, "designs/settings.js"), 'document.querySelector("#save").onclick = e => { e.target.textContent = "Saved"; }; document.querySelector("#query").textContent = location.search + location.hash;');
+    writeFileSync(join(ws, "designs/icons.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><symbol id="square" viewBox="0 0 16 16"><rect width="16" height="16"/></symbol></svg>');
+    const bundled = await bundleUiDesignPrototype({ cwd: ws, entryPath: "designs/hero.html" });
+    assert.equal(bundled.pages.length, 2);
+    // A runtime network attempt must still be blocked independently of submit-time checks.
+    const sampleHtml = bundled.pages[0].html.replace("<!-- runtime-policy-probe -->", '<img id="blocked-remote" src="https://example.invalid/blocked.png">');
+    const sampleHtmlSettings = bundled.pages[1].html;
     const sampleState = {
       status: "pending",
       revision: 1,
+      reviewKey: "hero-review-1",
       filePath: "designs/hero.html",
       title: "Hero Redesign",
       summary: "Initial draft",
-      html: sampleHtml,
-      previousHtml: "",
+      pages: [
+        { path: "designs/hero.html", title: "Hero Redesign" },
+        { path: "designs/settings.html", title: "Settings" },
+      ],
+      pageCount: 2,
       hasPrototype: true,
       badge: "1",
       modeActive: true,
       locale: "en-US",
     };
 
+    const directory = { ...sampleState, pages: sampleState.pages.slice(0, 1) };
     const hostServer = http.createServer((req, res) => {
       if ((req.url || "/").startsWith("/register-preview")) {
         const chunks = [];
@@ -348,11 +382,15 @@ describe("picode-ui-design UI CSP & packaging", () => {
 <iframe id="f" sandbox="allow-scripts" src="${iframeUrl}" style="width:100%;height:100%;border:0"></iframe>
 <script>
   window.__calls = [];
+  window.__drafts = {};
+  window.__failExit = false;
   window.__closeEvents = [];
   window.__registerCount = 0;
   window.__port = null;
   window.__sendPreviewConfig = true;
-  window.__pushState = (st) => {
+  window.__stateRevision = 0;
+  window.__snapshotReads = 0;
+  window.__pushState = (st, snapshot = false) => {
     window.__port?.postMessage({
       protocol: "picode-native-plugin-page",
       version: 1,
@@ -360,8 +398,9 @@ describe("picode-ui-design UI CSP & packaging", () => {
       instanceId: ${JSON.stringify(instanceId)},
       type: "guiState",
       surfaceId: "ui-design-review",
-      stateRevision: st.revision,
+      stateRevision: ++window.__stateRevision,
       state: st,
+      ...(snapshot ? { streams: [] } : {}),
     });
   };
   window.__pushAppearance = (appearance) => {
@@ -385,6 +424,7 @@ describe("picode-ui-design UI CSP & packaging", () => {
     if (event.data?.type === "ready" && event.data.guiBridge && event.ports[0]) {
       const p = event.ports[0];
       window.__port = p;
+      if (window.__dropReviewPort) { p.close(); return; }
       p.onmessage = async (pe) => {
         const msg = pe.data;
         if (msg?.type === "guiSubscribe") {
@@ -408,7 +448,9 @@ describe("picode-ui-design UI CSP & packaging", () => {
               bridgeScriptUrl: ${JSON.stringify(`${previewOrigin}/preview/window-1/1/${instanceId}/${bridgeToken}/bridge.js`)},
             });
           }
-          window.__pushState(${JSON.stringify(sampleState).replace(/</g, "\\u003c")});
+          // The toolbar received the submission before the side pane mounted; the
+          // newly subscribed pane has no cached surface snapshot. No new submit follows.
+          window.__pushState(null, true);
         }
         if (msg?.type === "guiRegisterHtmlPreview") {
           window.__registerCount += 1;
@@ -431,7 +473,65 @@ describe("picode-ui-design UI CSP & packaging", () => {
           });
         }
         if (msg?.type === "guiCall") {
+          // MessagePort preserves undefined properties; PiCode's JSON validator rejects them.
+          const hasUndefined = value => value === undefined || (value !== null && typeof value === "object" && Object.values(value).some(hasUndefined));
+          if (msg.params && hasUndefined(msg.params)) {
+            window.__invalidGuiCall = msg.method;
+            p.postMessage({ ...msg, type: "guiCallResult", result: { outcome: "error", code: "call_failed" } });
+            return;
+          }
+          if (msg.method === "getReviewState") {
+            window.__snapshotReads++;
+            p.postMessage({ ...msg, type: "guiCallResult", result: { status: "called", commandId: msg.requestId, outcome: "ok", data: ${JSON.stringify(directory).replace(/</g, "\\u003c")} } });
+            return;
+          }
+          if (msg.method === "getPages") {
+            p.postMessage({ ...msg, type: "guiCallResult", result: { outcome: "ok", data: { ok: true, pages: ${JSON.stringify(sampleState.pages)}.slice(msg.params.offset) } } });
+            return;
+          }
+          if (msg.method === "saveDraft" || msg.method === "getDrafts") {
+            if (msg.method === window.__failDraftMethod) {
+              p.postMessage({ ...msg, type: "guiCallResult", result: { outcome: "error", code: "call_failed" } });
+              return;
+            }
+            if (msg.method === "getDrafts" && window.__draftGate) await window.__draftGate;
+            if (msg.method === "saveDraft") {
+              if (msg.params.draft) window.__drafts[msg.params.path] = msg.params.draft;
+              else delete window.__drafts[msg.params.path];
+            }
+            p.postMessage({ ...msg, type: "guiCallResult", result: { outcome: "ok", data: { ok: true, pages: window.__drafts } } });
+            return;
+          }
+          if (msg.method === "getPage") {
+            p.postMessage({
+              protocol: "picode-native-plugin-page",
+              version: 1,
+              channel: ${JSON.stringify(token)},
+              instanceId: ${JSON.stringify(instanceId)},
+              type: "guiCallResult",
+              requestId: msg.requestId,
+              result: {
+                status: "called",
+                commandId: msg.requestId,
+                outcome: "ok",
+                data: {
+                  ok: true,
+                  revision: msg.params?.revision,
+                  path: msg.params?.path,
+                  html: ${JSON.stringify({ hero: sampleHtml, settings: sampleHtmlSettings }).replace(/</g, "\\u003c")}[String(msg.params?.path || "").endsWith("settings.html") ? "settings" : "hero"],
+                },
+              },
+            });
+            return;
+          }
           window.__calls.push({ method: msg.method, params: msg.params });
+          if (["approve", "requestChanges", "dismiss"].includes(msg.method)) window.__drafts = {};
+          if (msg.method === "approve" && window.__failExit) {
+            window.__failExit = false;
+            window.__pushState({ ...${JSON.stringify(sampleState)}, revision: 2, reviewKey: "hero-review-2", status: "approved", exitPending: true });
+            p.postMessage({ ...msg, type: "guiCallResult", result: { outcome: "ok", data: { ok: false, code: "mode_exit_failed" } } });
+            return;
+          }
           p.postMessage({
             protocol: "picode-native-plugin-page",
             version: 1,
@@ -454,7 +554,7 @@ describe("picode-ui-design UI CSP & packaging", () => {
     const browser = await chromium.launch({ headless: true, executablePath: chromePath });
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
-      const cspViolations = [];
+      page.setDefaultTimeout(8000);
       const pageErrors = [];
       const completedExternal = [];
       const blockedExternal = [];
@@ -501,6 +601,7 @@ describe("picode-ui-design UI CSP & packaging", () => {
         timeout: 15000,
       });
 
+      assert.equal(await page.evaluate(() => window.__snapshotReads), 1);
       const registerCount = await page.evaluate(() => window.__registerCount);
       assert.ok(registerCount >= 2, `expected plannotator-frame-gone re-register (>=2), got ${registerCount}`);
       assert.deepEqual(completedExternal, [], "offline preview must not complete external requests");
@@ -510,6 +611,58 @@ describe("picode-ui-design UI CSP & packaging", () => {
       );
       const naturalWidth = await previewFrame.locator("#blocked-remote").evaluate((el) => el.naturalWidth);
       assert.equal(naturalWidth, 0);
+
+      // Multi-page prototypes: the switcher lists every reviewed page.
+      const pageSwitcher = outerFrame.getByTestId("page-switcher");
+      await pageSwitcher.waitFor({ state: "visible", timeout: 5000 });
+      assert.deepEqual(
+        await pageSwitcher.locator("option").allTextContents(),
+        ["Hero Redesign", "Settings"],
+      );
+      const decision = outerFrame.getByTestId("review-decision");
+      const expectDecision = async (name) => {
+        await decision.getByText(name, { exact: true }).waitFor();
+        assert.equal(await outerFrame.getByRole("button", { name: /^(Finish|Send back|完成|打回)$/ }).count(), 1);
+      };
+      await expectDecision("Finish");
+      const originalButton = await decision.elementHandle();
+      await outerFrame.getByTestId("annotations-toggle").click();
+      await outerFrame.getByTestId("add-global-comment").click();
+      const commentInput = outerFrame.locator('[data-testid="annotations-sidebar"] textarea');
+      const largeNote = "注".repeat(22_000);
+      await commentInput.fill(largeNote);
+      await outerFrame.getByRole("alert").getByText(/64 KiB save limit/).waitFor();
+      assert.equal(await commentInput.inputValue(), largeNote, "oversized text must remain editable");
+      await commentInput.fill("A text-only correction");
+      await outerFrame.getByRole("alert").waitFor({ state: "hidden" });
+      await expectDecision("Finish"); // an unfinished draft is not an added annotation
+      assert.match(await outerFrame.locator("#draft-choice-hint").innerText(), /Finish will discard the draft/);
+      await outerFrame.getByTestId("global-comment-submit").click();
+      await expectDecision("Send back");
+      assert.ok(await decision.evaluate((button, original) => button === original, originalButton));
+      await originalButton.dispose();
+      await outerFrame.getByRole("button", { name: "Clear this page’s annotations" }).click();
+      await expectDecision("Finish");
+      assert.deepEqual(await page.evaluate(() => window.__calls), []);
+      await outerFrame.getByRole("button", { name: "Close panel" }).click();
+
+      // Interact mode follows links, keeps the query/hash, and runs the deferred local script.
+      await outerFrame.getByTestId("annotate-mode-toggle").click();
+      await previewFrame.getByRole("link", { name: "Settings" }).click();
+      await previewFrame.getByText("Settings Page").waitFor({ state: "visible", timeout: 8000 });
+      await previewFrame.getByText("?view=full#settings-title", { exact: true }).waitFor({ timeout: 8000 });
+      await previewFrame.locator("#save").click();
+      await previewFrame.getByText("Saved", { exact: true }).waitFor({ timeout: 8000 });
+      assert.ok(await previewFrame.locator("#sprite-icon").evaluate(el => el.getBBox().width > 0), "the referenced SVG symbol must actually render");
+      assert.equal(await previewFrame.locator("#responsive-icon").evaluate(el => el.naturalWidth), 1);
+      await previewFrame.locator("#back-link").click();
+      await previewFrame.getByText("Offline Design Prototype").waitFor({
+        state: "visible",
+        timeout: 8000,
+      });
+      assert.equal(await pageSwitcher.inputValue(), "designs/hero.html");
+      // Back to Annotate so the interaction check below starts from the same state.
+      await outerFrame.getByTestId("annotate-mode-toggle").click();
 
       // Test Interact mode (clicks inside prototype JS button)
       await outerFrame.getByTestId("annotate-mode-toggle").click();
@@ -527,6 +680,12 @@ describe("picode-ui-design UI CSP & packaging", () => {
 
       await outerFrame.getByTestId("annotations-count").getByText("1").waitFor({ timeout: 5000 });
 
+      await page.waitForFunction(() => window.__invalidGuiCall || window.__drafts["designs/hero.html"]?.annotations.length);
+      assert.equal(await page.evaluate(() => window.__invalidGuiCall), undefined, "the real pinpoint draft must pass host JSON validation");
+      const savedPin = await page.evaluate(() => window.__drafts["designs/hero.html"].annotations[0]);
+      assert.equal(savedPin.text, "Increase heading contrast");
+      assert.ok(savedPin.htmlAnchor.selector);
+
       // Open annotations sidebar and add a global comment
       await outerFrame.getByTestId("annotations-toggle").click();
       await outerFrame.getByTestId("add-global-comment").click();
@@ -543,39 +702,98 @@ describe("picode-ui-design UI CSP & packaging", () => {
         "mobile",
       );
 
+      // Drafts belong to the page, not the switcher or the iframe document.
+      await outerFrame.getByTestId("add-global-comment").click();
+      await outerFrame.locator('[data-testid="annotations-sidebar"] textarea').fill("Still drafting on Home");
+      await pageSwitcher.selectOption("designs/settings.html");
+      await previewFrame.getByText("Settings Page").waitFor();
+      await expectDecision("Send back"); // annotations on Home still govern this unmarked page
+      await page.evaluate(() => { window.__failDraftMethod = "saveDraft"; });
+      await outerFrame.getByTestId("add-global-comment").click();
+      await commentInput.fill("Clarify the Save button");
+      await outerFrame.getByTestId("global-comment-submit").click();
+      const alert = outerFrame.getByRole("alert");
+      await alert.getByText(/only in this panel/).waitFor();
+      assert.equal(await decision.isEnabled(), true);
+      assert.equal(await page.evaluate(() => window.__drafts["designs/settings.html"]), undefined);
+      await page.evaluate(() => { window.__failDraftMethod = null; });
+      await alert.getByRole("button", { name: "Retry" }).click();
+      await alert.waitFor({ state: "hidden" });
+      assert.equal(await page.evaluate(() => window.__drafts["designs/settings.html"].annotations[0].text), "Clarify the Save button");
+      await pageSwitcher.selectOption("designs/hero.html");
+      assert.equal(await outerFrame.locator('[data-testid="annotations-sidebar"] textarea').inputValue(), "Still drafting on Home");
+      await page.waitForFunction(() => window.__drafts["designs/hero.html"]?.globalComment === "Still drafting on Home");
+      await page.evaluate(() => { window.__failDraftMethod = "getDrafts"; });
+      await page.locator("#f").evaluate(frame => { frame.src = frame.src; });
+      await alert.getByText(/Could not load this review’s saved drafts/).waitFor();
+      assert.equal(await decision.isDisabled(), true);
+      assert.equal(await page.evaluate(() => window.__drafts["designs/hero.html"].annotations.length), 2);
+      await page.evaluate(() => { window.__failDraftMethod = null; });
+      await alert.getByRole("button", { name: "Retry" }).click();
+      await outerFrame.getByTestId("annotations-count").getByText("3").waitFor();
+      await expectDecision("Send back");
+      await outerFrame.getByTestId("annotations-toggle").click();
+      assert.equal(await outerFrame.locator('[data-testid="annotations-sidebar"] textarea').inputValue(), "Still drafting on Home");
+      await outerFrame.getByRole("button", { name: "Close panel" }).click();
+
+      // A preset is a real layout viewport even when the side pane is narrower.
+      await page.setViewportSize({ width: 620, height: 860 });
+      for (const [preset, width] of [["desktop", 1280], ["tablet", 768], ["mobile", 390]]) {
+        await outerFrame.getByTestId("viewport-" + preset).click();
+        assert.equal(await previewFrame.locator("body").evaluate(el => el.ownerDocument.defaultView.innerWidth), width);
+      }
+      await page.setViewportSize({ width: 1280, height: 860 });
+
       // Host appearance sync -> zh-CN light theme
       await page.evaluate(() => window.__pushAppearance({ theme: "light", locale: "zh-CN" }));
-      await outerFrame.getByText("批准并开始实现").waitFor({ state: "visible", timeout: 5000 });
+      await expectDecision("打回");
 
-      // Send Changes exports structured HTML element annotation
-      await outerFrame.getByTestId("action-request-changes").click();
-      await page.waitForTimeout(150);
+      // The same primary button sends the entire review, not just the active page.
+      await decision.click();
+      await page.waitForFunction(() => window.__closeEvents.some(e => e.reason === "changes_requested"));
       let calls = await page.evaluate(() => window.__calls);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].method, "requestChanges");
-      assert.equal(calls[0].params.annotationCount, 2);
+      assert.equal(calls[0].params.annotationCount, 3);
+      assert.match(calls[0].params.feedback, /designs\/settings\.html[\s\S]*Clarify the Save button/);
       assert.match(calls[0].params.feedback, /Increase heading contrast/);
       assert.match(calls[0].params.feedback, /Use higher-contrast surface border/);
+      assert.match(calls[0].params.feedback, /Still drafting on Home/);
 
-      // Push revision 2 and test Approve & Implement
-      await page.evaluate((next) => window.__pushState(next), {
-        ...sampleState,
-        revision: 2,
-        previousHtml: sampleHtml,
-      });
+      // A declined mode exit keeps the panel open; retry must not start implementation.
+      await page.evaluate((next) => {
+        window.__draftGate = new Promise(resolve => { window.__releaseDrafts = resolve; });
+        window.__pushState(next);
+      }, { ...sampleState, revision: 2, reviewKey: "hero-review-2" });
       await outerFrame.getByTestId("revision-badge").getByText("v2").waitFor({ timeout: 5000 });
-      await outerFrame.getByTestId("action-approve-implement").click();
-      await page.waitForTimeout(150);
+      assert.equal(await decision.isDisabled(), true, "never approve before this revision’s drafts arrive");
+      await page.evaluate(() => { window.__failExit = true; window.__releaseDrafts(); });
+      await expectDecision("完成");
+      await decision.click();
+      await outerFrame.getByTestId("action-retry-exit").click();
+      await page.waitForFunction(() => window.__closeEvents.some(e => e.reason === "approved"));
       calls = await page.evaluate(() => window.__calls);
-      assert.equal(calls.length, 2);
+      assert.equal(calls.length, 3);
       assert.equal(calls[1].method, "approve");
+      assert.deepEqual(calls[1], calls[2]);
       assert.equal(calls[1].params.revision, 2);
-      assert.equal(calls[1].params.implement, true);
+      assert.equal("implement" in calls[1].params, false);
+
+      // Reopen while a sibling desktop listener closes the newly transferred port.
+      // Chromium does not always notify the peer of an explicit close.
+      await page.evaluate(() => {
+        window.__dropReviewPort = true;
+        const f = document.getElementById("f");
+        f.replaceWith(f.cloneNode(false));
+      });
+      await outerFrame.locator('[data-testid="review-closed-state"], [data-testid="review-unavailable-state"]').waitFor({ timeout: 8000 });
+      assert.equal(await outerFrame.getByTestId("design-empty-state").count(), 0);
+      assert.equal(await outerFrame.getByTestId("action-retry-exit").count(), 0);
+      assert.equal(await page.evaluate(() => window.__calls.length), 3);
 
       // Verify outer plugin frame zero CSP violations
       const outerHandle = page.frames().find((f) => f.url().startsWith(frameOrigin));
       const outerViolations = await outerHandle?.evaluate(() => window.__outerViolations || []);
-      assert.deepEqual(cspViolations, []);
       assert.deepEqual(outerViolations || [], []);
       assert.deepEqual(pageErrors, []);
     } finally {
@@ -587,26 +805,8 @@ describe("picode-ui-design UI CSP & packaging", () => {
   });
 
   it("shows preview-unavailable state when host does not authorize untrusted HTML preview", async (t) => {
-    const zcodeUiPkg = [
-      process.env.PICODE_REPO_ROOT
-        ? resolve(process.env.PICODE_REPO_ROOT, "packages/ui/package.json")
-        : "",
-      resolve(ROOT, "../../../ZCode/packages/ui/package.json"),
-      resolve(ROOT, "../../ZCode/packages/ui/package.json"),
-    ].find((candidate) => candidate && existsSync(candidate)) ?? "";
-    const chromePath = "C:/Program Files/Google/Chrome/Application/chrome.exe";
-    if (!existsSync(zcodeUiPkg) || !existsSync(chromePath)) {
-      t.skip("Playwright/Chrome browser environment not available");
-      return;
-    }
-    const requireFromZcode = createRequire(zcodeUiPkg);
-    let chromium;
-    try {
-      ({ chromium } = requireFromZcode("playwright-core"));
-    } catch {
-      t.skip("playwright-core unavailable");
-      return;
-    }
+    const chromePath = browserExecutable(t);
+    if (!chromePath) return;
 
     const token = "D".repeat(43);
     const instanceId = "inst-ui-design-unauth";
@@ -660,7 +860,8 @@ describe("picode-ui-design UI CSP & packaging", () => {
               filePath: "designs/a.html",
               title: "Draft",
               summary: "",
-              html: "<html><body>hi</body></html>",
+              pages: [{ path: "designs/a.html", title: "Draft" }],
+              pageCount: 1,
               hasPrototype: true,
               badge: "1",
               modeActive: true

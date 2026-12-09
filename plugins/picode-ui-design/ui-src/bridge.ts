@@ -2,14 +2,21 @@ export const NATIVE_PLUGIN_PAGE_PROTOCOL = "picode-native-plugin-page" as const;
 export const NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION = 1 as const;
 export const UI_DESIGN_REVIEW_SURFACE_ID = "ui-design-review";
 
+export interface UiDesignReviewPage {
+  path: string;
+  title: string;
+}
+
 export interface UiDesignReviewState {
   status: "idle" | "pending" | "approved" | "changes_requested" | "dismissed";
   revision: number;
   filePath: string;
   title: string;
   summary: string;
-  html: string;
-  previousHtml?: string;
+  pages: UiDesignReviewPage[];
+  pageCount?: number;
+  reviewKey?: string;
+  exitPending?: boolean;
   hasPrototype: boolean;
   badge?: string;
   modeActive?: boolean;
@@ -75,8 +82,10 @@ export function resolvePageIdentity(
   return null;
 }
 
+export type ReviewConnection = "syncing" | "ready" | "unavailable" | "closed";
+
 export interface UiDesignReviewBridge {
-  readonly connected: boolean;
+  refreshState(): void;
   call(method: string, params?: Record<string, unknown>): Promise<GuiCallResponse>;
   registerHtmlPreview(html: string): Promise<string | null>;
   close(reason?: string): void;
@@ -92,18 +101,45 @@ interface ActiveHostSession {
     instanceId: string;
   };
   readonly surfaceId: string;
-  readonly stateListeners: Set<(state: UiDesignReviewState, revision: number) => void>;
+  readonly statusListeners: Set<(status: ReviewConnection) => void>;
+  readonly stateListeners: Set<(state: UiDesignReviewState) => void>;
   readonly appearanceListeners: Set<(appearance: HostAppearance) => void>;
   readonly previewConfigListeners: Set<(config: PreviewConfig) => void>;
   readonly pendingCalls: Map<string, { resolve: (value: GuiCallResponse) => void; timer: number }>;
   readonly pendingPreviews: Map<string, { resolve: (value: string | null) => void; timer: number }>;
-  lastState: { state: UiDesignReviewState; revision: number } | null;
+  lastState: UiDesignReviewState | null;
   lastAppearance: HostAppearance | null;
   lastPreviewConfig: PreviewConfig | null;
+  status: ReviewConnection;
+  refreshState(): void;
   seq: number;
 }
 
 let activeSession: ActiveHostSession | null = null;
+
+function callHost(session: ActiveHostSession, method: string, params?: Record<string, unknown>, timeout = 30_000): Promise<GuiCallResponse> {
+  if (session.status === "closed") return Promise.resolve({ outcome: "error", code: "disconnected" });
+  let wireParams: Record<string, unknown> | undefined;
+  if (params !== undefined) {
+    // The port's structured clone keeps undefined annotation fields, but the host accepts JSON only.
+    try {
+      const json = JSON.stringify(params);
+      if (new TextEncoder().encode(json).byteLength > 65_536) return Promise.resolve({ outcome: "error", code: "params_too_large" });
+      wireParams = JSON.parse(json);
+    } catch {
+      return Promise.resolve({ outcome: "error", code: "invalid_params" });
+    }
+  }
+  const requestId = `ui-design-call-${Date.now()}-${++session.seq}`;
+  return new Promise(resolve => {
+    const timer = window.setTimeout(() => {
+      session.pendingCalls.delete(requestId);
+      resolve({ outcome: "error", code: "timeout" });
+    }, timeout);
+    session.pendingCalls.set(requestId, { resolve, timer });
+    session.port.postMessage({ ...session.envelope, type: "guiCall", requestId, method, ...(wireParams ? { params: wireParams } : {}) });
+  });
+}
 
 function ensureHostSession(surfaceId: string): ActiveHostSession | null {
   if (activeSession) return activeSession;
@@ -125,6 +161,9 @@ function ensureHostSession(surfaceId: string): ActiveHostSession | null {
     port,
     envelope,
     surfaceId,
+    status: "syncing",
+    statusListeners: new Set(),
+    refreshState,
     stateListeners: new Set(),
     appearanceListeners: new Set(),
     previewConfigListeners: new Set(),
@@ -136,6 +175,62 @@ function ensureHostSession(surfaceId: string): ActiveHostSession | null {
     seq: 0,
   };
 
+  let generation = 0;
+  let probeTimer: number;
+  let wireRevision = -1;
+  let recoveredByRead = false;
+  const setStatus = (status: ReviewConnection) => {
+    if (session.status === status) return;
+    session.status = status;
+    for (const listener of session.statusListeners) listener(status);
+  };
+  const acceptState = (state: UiDesignReviewState, fromRead = false) => {
+    generation++;
+    window.clearTimeout(probeTimer);
+    recoveredByRead = fromRead;
+    session.lastState = state;
+    for (const listener of session.stateListeners) listener(state);
+    setStatus("ready");
+  };
+  // A silent subscription or null cache entry is not evidence of an empty session.
+  const verifyWithBackend = (delay: number) => {
+    const attempt = ++generation;
+    window.clearTimeout(probeTimer);
+    setStatus("syncing");
+    probeTimer = window.setTimeout(async () => {
+      const reply = await callHost(session, "getReviewState", undefined, 3500);
+      if (attempt !== generation) return; // A newer push, retry or port close won.
+      const state = reply.outcome === "ok" ? normalizeReviewState(reply.data) : null;
+      if (state) acceptState(state, true);
+      else setStatus("unavailable");
+    }, delay);
+  };
+  function refreshState() {
+    if (session.status === "closed") return;
+    recoveredByRead = false;
+    verifyWithBackend(750);
+    port.postMessage({ ...envelope, type: "guiSubscribe", surfaceId });
+  }
+  const disconnect = () => {
+    if (session.status === "closed") return;
+    generation++;
+    window.clearTimeout(probeTimer);
+    setStatus("closed");
+    for (const { timer, resolve } of session.pendingCalls.values()) {
+      window.clearTimeout(timer);
+      resolve({ outcome: "error", code: "disconnected" });
+    }
+    for (const { timer, resolve } of session.pendingPreviews.values()) {
+      window.clearTimeout(timer);
+      resolve(null);
+    }
+    session.pendingCalls.clear();
+    session.pendingPreviews.clear();
+    port.close();
+  };
+  port.addEventListener("close", disconnect);
+  port.onmessageerror = disconnect;
+
   const notifyPreviewConfig = (next: PreviewConfig) => {
     session.lastPreviewConfig = next;
     for (const listener of session.previewConfigListeners) {
@@ -145,7 +240,7 @@ function ensureHostSession(surfaceId: string): ActiveHostSession | null {
 
   port.onmessage = (event: MessageEvent) => {
     const data = event.data;
-    if (!data || typeof data !== "object") return;
+    if (session.status === "closed" || !data || typeof data !== "object") return;
     if (
       data.protocol !== NATIVE_PLUGIN_PAGE_PROTOCOL ||
       data.version !== NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION ||
@@ -181,12 +276,18 @@ function ensureHostSession(surfaceId: string): ActiveHostSession | null {
 
     if (data.type === "guiState") {
       if (data.surfaceId && data.surfaceId !== session.surfaceId) return;
+      const rev = data.stateRevision;
+      if (!Number.isSafeInteger(rev) || rev < 0 || rev < wireRevision) return;
       const next = normalizeReviewState(data.state);
-      const rev = typeof data.stateRevision === "number" ? data.stateRevision : 0;
-      session.lastState = { state: next, revision: rev };
-      for (const listener of session.stateListeners) {
-        listener(next, rev);
+      const snapshot = Array.isArray(data.streams);
+      // Cached replies lack a watermark comparable to a direct backend read. Verify
+      // rather than ignoring future snapshots (e.g. the host recovering an event gap).
+      if (!next || (next.status === "idle" && (!session.lastState || snapshot)) || (snapshot && recoveredByRead)) {
+        if (session.status !== "syncing") verifyWithBackend(0);
+        return;
       }
+      wireRevision = rev;
+      acceptState(next);
       return;
     }
 
@@ -198,7 +299,7 @@ function ensureHostSession(surfaceId: string): ActiveHostSession | null {
       waiter.resolve(
         (data.result && typeof data.result === "object"
           ? data.result
-          : { outcome: "ok" }) as GuiCallResponse,
+          : { outcome: "error", code: "invalid_response" }) as GuiCallResponse,
       );
       return;
     }
@@ -234,30 +335,24 @@ function ensureHostSession(surfaceId: string): ActiveHostSession | null {
     [guiChannel.port2],
   );
 
-  // Subscribe immediately over the adopted MessagePort.
-  port.postMessage({
-    ...envelope,
-    type: "guiSubscribe",
-    surfaceId,
-  });
-
   activeSession = session;
+  refreshState();
   return session;
 }
 
 export function connectUiDesignReviewBridge(options: {
   surfaceId?: string;
-  onState: (state: UiDesignReviewState, revision: number) => void;
+  onState: (state: UiDesignReviewState) => void;
   onAppearance?: (appearance: HostAppearance) => void;
   onPreviewConfig?: (config: PreviewConfig) => void;
-  onStatusChange?: (connected: boolean) => void;
+  onStatusChange?: (status: ReviewConnection) => void;
 }): UiDesignReviewBridge {
   const surfaceId = options.surfaceId ?? UI_DESIGN_REVIEW_SURFACE_ID;
   const session = ensureHostSession(surfaceId);
   if (!session) {
-    options.onStatusChange?.(false);
+    options.onStatusChange?.("closed");
     return {
-      connected: false,
+      refreshState() {},
       async call() {
         return { outcome: "error", code: "disconnected" };
       },
@@ -276,7 +371,10 @@ export function connectUiDesignReviewBridge(options: {
   if (options.onPreviewConfig) {
     session.previewConfigListeners.add(options.onPreviewConfig);
   }
-  options.onStatusChange?.(true);
+  if (options.onStatusChange) {
+    session.statusListeners.add(options.onStatusChange);
+    options.onStatusChange(session.status);
+  }
 
   if (session.lastAppearance && options.onAppearance) {
     options.onAppearance(session.lastAppearance);
@@ -285,31 +383,14 @@ export function connectUiDesignReviewBridge(options: {
     options.onPreviewConfig(session.lastPreviewConfig);
   }
   if (session.lastState) {
-    options.onState(session.lastState.state, session.lastState.revision);
+    options.onState(session.lastState);
   }
 
   return {
-    connected: true,
-    call(method: string, params?: Record<string, unknown>): Promise<GuiCallResponse> {
-      session.seq += 1;
-      const requestId = `ui-design-call-${Date.now()}-${session.seq}`;
-      return new Promise<GuiCallResponse>((resolve) => {
-        const timer = window.setTimeout(() => {
-          session.pendingCalls.delete(requestId);
-          resolve({ outcome: "error", code: "timeout" });
-        }, 30_000);
-        session.pendingCalls.set(requestId, { resolve, timer });
-        session.port.postMessage({
-          ...session.envelope,
-          type: "guiCall",
-          requestId,
-          method,
-          ...(params ? { params } : {}),
-        });
-      });
-    },
+    refreshState: session.refreshState,
+    call: (method, params) => callHost(session, method, params),
     registerHtmlPreview(html: string): Promise<string | null> {
-      if (typeof html !== "string" || html.length === 0) {
+      if (session.status === "closed" || typeof html !== "string" || html.length === 0) {
         return Promise.resolve(null);
       }
       session.seq += 1;
@@ -342,6 +423,7 @@ export function connectUiDesignReviewBridge(options: {
     },
     dispose() {
       session.stateListeners.delete(options.onState);
+      if (options.onStatusChange) session.statusListeners.delete(options.onStatusChange);
       if (options.onAppearance) {
         session.appearanceListeners.delete(options.onAppearance);
       }
@@ -352,38 +434,51 @@ export function connectUiDesignReviewBridge(options: {
   };
 }
 
-function normalizeReviewState(raw: unknown): UiDesignReviewState {
-  if (!raw || typeof raw !== "object") {
-    return {
-      status: "idle",
-      revision: 0,
-      filePath: "",
-      title: "",
-      summary: "",
-      html: "",
-      hasPrototype: false,
-    };
+function normalizeReviewPages(raw: unknown): UiDesignReviewPage[] {
+  if (!Array.isArray(raw)) return [];
+  const pages: UiDesignReviewPage[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const path = typeof rec.path === "string" ? rec.path.trim() : "";
+    if (!path) continue;
+    pages.push({
+      path,
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : path,
+    });
   }
+  return pages;
+}
+
+function normalizeReviewState(raw: unknown): UiDesignReviewState | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  const status =
-    rec.status === "pending" ||
-    rec.status === "approved" ||
-    rec.status === "changes_requested" ||
-    rec.status === "dismissed"
-      ? rec.status
-      : "idle";
-  const html = typeof rec.html === "string" ? rec.html : "";
-  const revision =
-    typeof rec.revision === "number" && Number.isFinite(rec.revision) ? rec.revision : 0;
+  const { status, revision } = rec;
+  if (status !== "idle" && status !== "pending" && status !== "approved" &&
+      status !== "changes_requested" && status !== "dismissed") return null;
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) return null;
+  const pages = normalizeReviewPages(rec.pages);
+  const legacyHtml = typeof rec.html === "string" ? rec.html : "";
+  const filePath = typeof rec.filePath === "string" ? rec.filePath : "";
+  if (pages.length === 0 && legacyHtml.trim() && filePath) {
+    pages.push({
+      path: filePath,
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : filePath,
+    });
+  }
+  if (status === "idle" ? revision !== 0 || pages.length > 0 || rec.hasPrototype === true
+                        : revision < 1 || pages.length === 0) return null;
   return {
     status,
     revision,
-    filePath: typeof rec.filePath === "string" ? rec.filePath : "",
+    filePath,
     title: typeof rec.title === "string" ? rec.title : "",
     summary: typeof rec.summary === "string" ? rec.summary : "",
-    html,
-    previousHtml: typeof rec.previousHtml === "string" ? rec.previousHtml : "",
-    hasPrototype: Boolean(rec.hasPrototype ?? (revision > 0 && html.trim().length > 0)),
+    pages,
+    pageCount: typeof rec.pageCount === "number" && Number.isSafeInteger(rec.pageCount) ? Math.max(pages.length, rec.pageCount) : pages.length,
+    reviewKey: typeof rec.reviewKey === "string" ? rec.reviewKey : undefined,
+    exitPending: rec.exitPending === true,
+    hasPrototype: Boolean(rec.hasPrototype ?? (revision > 0 && pages.length > 0)),
     badge: typeof rec.badge === "string" ? rec.badge : "",
     modeActive: Boolean(rec.modeActive),
     updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : undefined,

@@ -53,19 +53,23 @@ body,
 .ui-design-stage-frame {
   width: 100%;
   height: 100%;
-  transition: width 160ms ease;
+  margin-inline: auto;
+}
+
+.ui-design-stage-frame:not([data-viewport="full"]) {
+  box-sizing: content-box; /* The decorative border is outside the requested viewport. */
 }
 
 .ui-design-stage-frame[data-viewport="desktop"] {
-  width: min(100%, 1280px);
+  width: 1280px;
 }
 
 .ui-design-stage-frame[data-viewport="tablet"] {
-  width: min(100%, 768px);
+  width: 768px;
 }
 
 .ui-design-stage-frame[data-viewport="mobile"] {
-  width: min(100%, 390px);
+  width: 390px;
 }
 
 /* Static CSS equivalents for runtime <style> blocks stripped to satisfy strict style-src 'self' CSP */

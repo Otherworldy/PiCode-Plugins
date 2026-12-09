@@ -1,15 +1,15 @@
 {
   "name": "picode-ui-design",
-  "version": "0.2.1",
+  "version": "0.4.3",
   "displayName": "UI Design Mode",
   "displayNameI18n": {
     "en-US": "UI Design Mode",
     "zh-CN": "UI 设计模式"
   },
-  "description": "Iterate on self-contained HTML UI prototypes under designs/ with offline sandboxed preview and element-level annotations before writing product code.",
+  "description": "Iterate on multi-file offline HTML/CSS prototypes under designs/ with sandboxed preview and element-level annotations before writing product code.",
   "descriptionI18n": {
-    "en-US": "Iterate on self-contained HTML UI prototypes under designs/ with offline sandboxed preview and element-level annotations before writing product code.",
-    "zh-CN": "在修改产品代码前，于 designs/ 下迭代自包含 HTML 原型，并通过离线沙箱预览与元素级批注完成审阅。"
+    "en-US": "Iterate on multi-file offline HTML/CSS prototypes under designs/ with sandboxed preview and element-level annotations before writing product code.",
+    "zh-CN": "在 designs/ 下迭代多文件离线 HTML/CSS 原型，通过沙箱预览与元素级批注评审，再决定是否实现产品代码。"
   },
   "author": "picode-ui-design",
   "license": "MIT",
@@ -70,10 +70,7 @@
           "ui_design_submit"
         ],
         "pathPatterns": [
-          "designs/**/*.html",
-          "designs/**/*.htm",
-          "designs/**/*.HTML",
-          "designs/**/*.HTM"
+          "designs/**/*"
         ]
       },
       {
@@ -100,10 +97,10 @@
         "actions": [
           {
             "id": "approve",
-            "title": "Approve Design",
+            "title": "Finish",
             "titleI18n": {
-              "en-US": "Approve Design",
-              "zh-CN": "批准设计"
+              "en-US": "Finish",
+              "zh-CN": "完成"
             },
             "access": "write",
             "requires": [],
@@ -111,10 +108,10 @@
           },
           {
             "id": "requestChanges",
-            "title": "Request Changes",
+            "title": "Send back",
             "titleI18n": {
-              "en-US": "Request Changes",
-              "zh-CN": "发送修改意见"
+              "en-US": "Send back",
+              "zh-CN": "打回"
             },
             "access": "write",
             "requires": [],
