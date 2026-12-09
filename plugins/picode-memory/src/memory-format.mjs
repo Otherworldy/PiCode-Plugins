@@ -39,7 +39,7 @@ const WINDOWS_RESERVED_STEMS = new Set([
 
 const FRONTMATTER_BLOCK = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
 const FIELD_LINE = /^([A-Za-z][\w-]*):\s*(.*)$/u;
-const MEMORY_POINTER_TARGET = /\]\(([^)\s]+)\)/;
+const STANDARD_POINTER = /^- \[(?:\\.|[^\]\\])*\]\((?:\.\/)?([a-z0-9][a-z0-9._-]{0,63}\.md)\)(?: — [^\r\n]*)?\r?$/u;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function sha256Hex(text) {
@@ -47,10 +47,10 @@ export function sha256Hex(text) {
 }
 
 export function isMemoryItemFileName(fileName) {
-  if (typeof fileName !== "string" || fileName === MEMORY_INDEX_FILE) return false;
+  if (typeof fileName !== "string" || fileName.toUpperCase() === MEMORY_INDEX_FILE.toUpperCase()) return false;
   if (!MEMORY_ITEM_FILE_PATTERN.test(fileName)) return false;
   const stem = fileName.slice(0, -".md".length);
-  return !WINDOWS_RESERVED_STEMS.has(stem.toLowerCase());
+  return !WINDOWS_RESERVED_STEMS.has(stem.split(".")[0].toLowerCase());
 }
 
 export function isMemoryFileName(fileName) {
@@ -79,7 +79,11 @@ export function parseDateOnly(value) {
 }
 
 function unquote(value) {
-  return (value ?? "").replace(/^["']|["']$/gu, "").trim();
+  const text = (value ?? "").trim();
+  if (text.startsWith('"') && text.endsWith('"')) {
+    try { return JSON.parse(text).trim(); } catch { return text.slice(1, -1).trim(); }
+  }
+  return text.startsWith("'") && text.endsWith("'") ? text.slice(1, -1).trim() : text;
 }
 
 function pickEnum(value, allowed, fallback) {
@@ -88,12 +92,13 @@ function pickEnum(value, allowed, fallback) {
 }
 
 export function parseMemoryFrontmatter(content) {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
-  const block = match?.[1] ?? "";
-  const field = (key) => {
-    const m = new RegExp(`^${key}:\\s*(.+)$`, "m").exec(block)?.[1]?.trim();
-    return m ? m.replace(/^["']|["']$/g, "") : undefined;
-  };
+  const block = FRONTMATTER_BLOCK.exec(content.replace(/^\uFEFF/u, ""))?.[1] ?? "";
+  const fields = new Map();
+  for (const line of block.split(/\r?\n/u)) {
+    const m = FIELD_LINE.exec(line);
+    if (m) fields.set(m[1], unquote(m[2]));
+  }
+  const field = key => fields.get(key) || undefined;
   const name = field("name");
   const description = field("description");
   const lastConfirmed = field("lastConfirmed");
@@ -123,9 +128,11 @@ function formatFrontmatterValue(value) {
   return /[:#]/u.test(value) ? JSON.stringify(value) : value;
 }
 
-export function normalizeMemoryItem(content, { fileName, today } = {}) {
-  const match = FRONTMATTER_BLOCK.exec(content);
-  const body = match ? content.slice(match[0].length) : content;
+export function normalizeMemoryItem(content, { fileName, today, confirmed } = {}) {
+  const bom = content.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const source = content.slice(bom.length);
+  const match = FRONTMATTER_BLOCK.exec(source);
+  const body = match ? source.slice(match[0].length) : source;
   const blockLines = match ? (match[1] ?? "").split(/\r?\n/u) : [];
   const raw = new Map();
   for (const line of blockLines) {
@@ -143,7 +150,7 @@ export function normalizeMemoryItem(content, { fileName, today } = {}) {
     category: pickEnum(raw.get("category"), MEMORY_CATEGORIES, MEMORY_DEFAULT_CATEGORY),
     type: pickEnum(raw.get("type"), MEMORY_TYPES, MEMORY_DEFAULT_TYPE),
     source: pickEnum(raw.get("source"), MEMORY_SOURCES, MEMORY_DEFAULT_SOURCE),
-    confirmed: unquote(raw.get("confirmed")).toLowerCase() === "true" ? "true" : "false",
+    confirmed: String(confirmed ?? (unquote(raw.get("confirmed")).toLowerCase() === "true")),
     lastConfirmed: parseDateOnly(lastConfirmed) !== null ? lastConfirmed : todayStr,
     ...(expires && parseDateOnly(expires) !== null ? { expires } : {}),
   };
@@ -166,57 +173,66 @@ export function normalizeMemoryItem(content, { fileName, today } = {}) {
     const val = values[key];
     if (val !== undefined) lines.push(`${key}: ${formatFrontmatterValue(val)}`);
   }
-  const next = `---\n${lines.join("\n")}\n---\n${body}`;
+  const next = `${bom}---\n${lines.join("\n")}\n---\n${body}`;
   return { content: next, changed: next !== content };
 }
 
 export function formatPointerLine({ fileName, title, description }) {
   const hook = description?.replace(/\s+/g, " ").trim();
-  return hook ? `- [${title}](${fileName}) — ${hook}` : `- [${title}](${fileName})`;
+  const label = title.replace(/[\\[\]]/gu, "\\$&").replace(/\s+/gu, " ").trim();
+  return `- [${label}](${fileName})${hook ? ` — ${hook}` : ""}`;
 }
 
-export function buildReconciledIndexText({ currentIndex, items }) {
-  const byFile = new Map(items.map((item) => [item.fileName, item.content]));
-  const hadIndex = currentIndex !== null && currentIndex !== undefined;
-  const text = hadIndex ? currentIndex : "";
-
-  const referenced = new Set();
-  const keptLines = [];
-  for (const line of hadIndex ? text.split("\n") : []) {
-    const target = MEMORY_POINTER_TARGET.exec(line)?.[1];
-    if (target === undefined) {
-      keptLines.push(line);
-      continue;
-    }
-    const fileName = target.replace(/^\.\//, "");
-    if (!isMemoryItemFileName(fileName)) {
-      keptLines.push(line);
-      continue;
-    }
-    if (!byFile.has(fileName)) continue;
-    referenced.add(fileName);
-    keptLines.push(line);
-  }
-
-  const appended = [];
-  for (const fileName of [...byFile.keys()].sort((a, b) => a.localeCompare(b, "en"))) {
-    if (referenced.has(fileName)) continue;
-    const content = byFile.get(fileName) ?? "";
+// A scoped edit owns only the named pointers. Never use absence from a partial
+// snapshot as evidence that an unrelated file disappeared.
+export function buildReconciledIndexText({ currentIndex, items, complete = true, removed = [] }) {
+  const pointers = new Map(items.map(({ fileName, content }) => {
     const { name, description } = parseMemoryFrontmatter(content);
-    const line = formatPointerLine({
-      fileName,
-      title: name || fileName.slice(0, -".md".length),
-      ...(description ? { description } : {}),
-    });
-    const candidate = [...keptLines, ...appended, line].join("\n");
-    if (Buffer.byteLength(candidate, "utf8") > MEMORY_MAX_INDEX_BYTES) break;
-    appended.push(line);
+    return [fileName, formatPointerLine({ fileName, title: name || fileName.slice(0, -3), description })];
+  }));
+  const deleted = new Set(removed);
+  const seen = new Set();
+  const text = currentIndex ?? "";
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text ? text.split(/\r?\n/u) : [];
+  const trailing = lines.at(-1) === "";
+  if (trailing) lines.pop();
+  let fence = null, inComment = false, openBlock = -1;
+  const fmEnd = /^\uFEFF?---$/u.test(lines[0] ?? "") ? lines.findIndex((l,i) => i > 0 && l === "---") : -1;
+  const kept = [];
+  for (const [i, line] of lines.entries()) {
+    if (i <= fmEnd) { kept.push(line); continue; }
+    const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (fence || (!inComment && marker)) {
+      if (!fence) { fence = marker; openBlock = kept.length; }
+      else if (marker?.startsWith(fence) && line.trim() === marker) { fence = null; openBlock = -1; }
+      kept.push(line);
+      continue;
+    }
+    if (inComment || line.includes("<!--")) {
+      if (!inComment) openBlock = kept.length;
+      const tokens = line.match(/<!--|-->/gu) ?? [];
+      for (const token of tokens) inComment = token === "<!--";
+      if (!inComment) openBlock = -1;
+      kept.push(line);
+      continue;
+    }
+    const file = STANDARD_POINTER.exec(line)?.[1];
+    if (!file || !isMemoryItemFileName(file) || (!complete && !pointers.has(file) && !deleted.has(file))) {
+      kept.push(line);
+    } else if (pointers.has(file) && !seen.has(file)) {
+      seen.add(file);
+      kept.push(pointers.get(file));
+    }
   }
-
-  let next = [...keptLines, ...appended].join("\n");
-  if (appended.length > 0 && !next.endsWith("\n")) next += "\n";
-  if (!hadIndex && appended.length === 0) return { indexText: null, changed: false };
-  return { indexText: next, changed: !hadIndex || next !== text };
+  const added = [...pointers.keys()].filter((file) => !seen.has(file)).sort();
+  kept.splice(openBlock >= 0 ? openBlock : kept.length, 0, ...added.map((file) => pointers.get(file)));
+  if (kept.length && (trailing || added.length)) kept.push("");
+  const indexText = kept.join(eol);
+  if (indexText !== text && Buffer.byteLength(indexText) > MEMORY_MAX_INDEX_BYTES) {
+    throw Object.assign(new Error("Updated MEMORY.md exceeds the index budget; shorten it first"), { code: "index_too_large" });
+  }
+  return { indexText: currentIndex == null && !indexText ? null : indexText, changed: indexText !== text };
 }
 
 function stripIndexFrontmatter(content) {
@@ -262,7 +278,7 @@ export function resolveMemoryExpiry({ content, mtimeMs, now = Date.now(), expiry
   const lastConfirmed = fm.lastConfirmed ? (parseDateOnly(fm.lastConfirmed) ?? 0) : 0;
   const anchorMs = Math.max(lastConfirmed, mtimeMs || 0);
   const daysIdle = anchorMs > 0 ? Math.max(0, Math.floor((today - startOfUtcDay(anchorMs)) / DAY_MS)) : 0;
-  if (expiryDays > 0 && anchorMs > 0 && daysIdle >= expiryDays) {
+  if (!fm.confirmed && expiryDays > 0 && anchorMs > 0 && daysIdle >= expiryDays) {
     return { expired: true, reason: "idle", anchorMs, daysIdle };
   }
   return { expired: false, anchorMs, daysIdle };

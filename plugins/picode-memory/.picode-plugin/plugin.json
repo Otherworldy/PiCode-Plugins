@@ -1,6 +1,6 @@
 {
   "name": "picode-memory",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "displayName": "Project Memory",
   "displayNameI18n": {
     "en-US": "Project Memory",
@@ -229,6 +229,9 @@
             "execution": "job",
             "requires": [
               "workspace.files.read",
+              "workspace.files.write",
+              "plugin.settings.read",
+              "plugin.settings.write",
               "app.models.complete"
             ],
             "gesture": true
@@ -242,7 +245,53 @@
             },
             "access": "write",
             "requires": [
-              "workspace.files.write"
+              "workspace.files.read",
+              "workspace.files.write",
+              "plugin.settings.read",
+              "plugin.settings.write"
+            ],
+            "gesture": true,
+            "execution": "job"
+          },
+          {
+            "id": "consolidateDetail",
+            "title": "Read preview page",
+            "titleI18n": {
+              "en-US": "Read preview page",
+              "zh-CN": "读取预览详情"
+            },
+            "access": "read",
+            "requires": [
+              "workspace.files.read",
+              "plugin.settings.read"
+            ]
+          },
+          {
+            "id": "consolidateStatus",
+            "title": "Check preview status",
+            "titleI18n": {
+              "en-US": "Check preview status",
+              "zh-CN": "核对整理状态"
+            },
+            "access": "read",
+            "requires": [
+              "workspace.files.read",
+              "plugin.settings.read"
+            ]
+          },
+          {
+            "id": "consolidateDiscard",
+            "title": "Discard preview",
+            "titleI18n": {
+              "en-US": "Discard preview",
+              "zh-CN": "放弃预览"
+            },
+            "access": "write",
+            "requires": [
+              "workspace.files.read",
+              "workspace.files.write",
+              "plugin.settings.read",
+              "plugin.settings.write"
             ],
             "gesture": true
           }

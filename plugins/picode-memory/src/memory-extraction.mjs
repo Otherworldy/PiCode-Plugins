@@ -1,24 +1,18 @@
 import {
-  buildReconciledIndexText,
   isMemoryItemFileName,
   MEMORY_CATEGORIES,
   MEMORY_DIR,
-  MEMORY_INDEX_MAX_CHARS,
-  MEMORY_INDEX_MAX_LINES,
-  MEMORY_INDEX_PATH,
-  MEMORY_MAX_INDEX_BYTES,
   MEMORY_MAX_ITEM_BYTES,
   MEMORY_SOURCES,
   MEMORY_TYPES,
-  normalizeMemoryItem,
   parseMemoryFrontmatter,
-  resolveMemoryExpiry,
-  sha256Hex,
 } from "./memory-format.mjs";
+import { modelVisibility } from "./memory-plan.mjs";
 
 export const EXTRACTION_MIN_TURNS = 3;
 export const EXTRACTION_MIN_INTERVAL_MS = 10 * 60_000;
 export const TRANSCRIPT_MAX_CHARS = 24_000;
+const TRANSCRIPT_JSON_BUDGET = 40 * 1024; // leave room for instructions and a bounded index
 export const MANIFEST_MAX_BYTES = 48 * 1024;
 export const PREVIEW_LINES = 30;
 export const MANIFEST_MAX_FILES = 200;
@@ -102,12 +96,12 @@ function targetsMemoryDir(targetPath, workspacePath) {
 }
 
 /** 从 Pi `ctx.sessionManager.getBranch()` 提取游标之后的可抽取对话轮次与门禁标记。 */
-export function extractTurnsFromSessionBranch(branchEntries, { afterEntryId, workspacePath } = {}) {
+export function extractTurnsFromSessionBranch(branchEntries, { afterEntryId, afterOffset = 0, workspacePath } = {}) {
   const list = Array.isArray(branchEntries) ? branchEntries : [];
   let startIndex = 0;
   if (afterEntryId) {
     const idx = list.findIndex((entry) => entry?.id === afterEntryId);
-    if (idx >= 0) startIndex = idx + 1;
+    if (idx >= 0) startIndex = afterOffset > 0 ? idx : idx + 1;
   }
 
   const turns = [];
@@ -154,31 +148,38 @@ export function extractTurnsFromSessionBranch(branchEntries, { afterEntryId, wor
     }
   }
 
-  let used = 0;
+  let usedChars = 0, usedBytes = 0;
   const keptBlocks = [];
-  let coveredUntilEntryId;
+  let coveredUntilEntryId, nextOffset;
   let truncated = false;
   let hasEligibleUserProse = false;
 
   for (const turn of turns) {
+    const offset = turn.turnEntryId === afterEntryId ? afterOffset : 0;
+    const block = turn.lines.join("\n\n").slice(offset);
+    if (!block) { coveredUntilEntryId = turn.lastEntryId; continue; }
+    const bytes = utf8Bytes(JSON.stringify(block)) - 2;
+    const needsSplit = usedChars + block.length > TRANSCRIPT_MAX_CHARS || usedBytes + bytes > TRANSCRIPT_JSON_BUDGET;
+    if (needsSplit && keptBlocks.length) { truncated = true; break; }
     if (countProseWords(turn.userText) >= MIN_USER_WORDS) hasEligibleUserProse = true;
-    const block = turn.lines.join("\n\n");
-    if (!block) {
-      if (!truncated) coveredUntilEntryId = turn.lastEntryId;
-      continue;
-    }
-    if (keptBlocks.length > 0 && used + block.length + 2 > TRANSCRIPT_MAX_CHARS) {
-      truncated = true;
-      break;
-    }
-    if (keptBlocks.length === 0 && block.length > TRANSCRIPT_MAX_CHARS) {
-      keptBlocks.push(block.slice(0, TRANSCRIPT_MAX_CHARS));
-      coveredUntilEntryId = turn.lastEntryId;
+    if (needsSplit) {
+      // A cursor on the last entry would discard the unseen tail of this turn.
+      // Record a UTF-16 offset, cutting only at complete Unicode characters.
+      let chars = 0, size = 0;
+      for (const ch of block) {
+        const n = utf8Bytes(JSON.stringify(ch)) - 2;
+        if (chars + ch.length > TRANSCRIPT_MAX_CHARS || size + n > TRANSCRIPT_JSON_BUDGET) break;
+        chars += ch.length; size += n;
+      }
+      keptBlocks.push(block.slice(0, chars));
+      coveredUntilEntryId = turn.turnEntryId;
+      nextOffset = offset + chars;
       truncated = true;
       break;
     }
     keptBlocks.push(block);
-    used += block.length + 2;
+    usedChars += block.length + 2;
+    usedBytes += bytes + 4;
     coveredUntilEntryId = turn.lastEntryId;
   }
 
@@ -186,6 +187,7 @@ export function extractTurnsFromSessionBranch(branchEntries, { afterEntryId, wor
   return {
     transcript: keptBlocks.join("\n\n"),
     coveredUntilEntryId,
+    nextOffset,
     truncated,
     turnCount: turns.length,
     directWriteInLastTurn: Boolean(lastTurn?.directMemoryWrite),
@@ -239,7 +241,7 @@ export function buildExtractionPrompt({ transcript, index, manifest, today }) {
     "Only use the conversation below. Do not investigate the repository, run tools, or verify code.",
     "Update existing memories instead of duplicating them. Delete memories that are now wrong.",
     "Return ONLY a JSON object with this shape:",
-    '{"writes":[{"file":"kebab-case.md","content":"---\\nname: ...\\ndescription: ...\\ncategory: project\\ntype: constraint\\nsource: user\\nconfirmed: true\\nlastConfirmed: 2026-02-14\\n---\\n..."}],"appends":[{"file":"existing.md","content":"..."}],"deletes":["old.md"],"index":"- [Title](file.md) — hook\\n"}',
+    '{"writes":[{"file":"kebab-case.md","content":"---\\nname: ...\\ndescription: ...\\ncategory: project\\ntype: constraint\\nsource: user\\nconfirmed: false\\nlastConfirmed: 2026-02-14\\n---\\n..."}],"appends":[{"file":"existing.md","content":"..."}],"deletes":["old.md"]}',
     "Rules:",
     "- Omit keys you do not need. An empty update is fine.",
     "- `file` must be a lowercase .md filename, never MEMORY.md, no directories.",
@@ -247,8 +249,8 @@ export function buildExtractionPrompt({ transcript, index, manifest, today }) {
     "- `appends` adds text to the end of an existing file. Use it for files marked `truncated`, which you cannot see in full.",
     "- `deletes` is for memories that are wrong, obsolete, or merged into another file.",
     "- Never delete a file only because it is missing from `<current_index>`: the index is rebuilt from the files.",
-    "- `index` is the complete new MEMORY.md body; one pointer line per memory, no content.",
-    "- Keep each file under 64 KiB and the index under 200 lines.",
+    "- MEMORY.md is maintained by the plugin. Never write its body or set confirmed to true.",
+    "- Keep each file under 64 KiB. Never change a confirmed memory during automatic extraction.",
     "- Every `writes` frontmatter must carry: name, description, category, type, source, confirmed, lastConfirmed.",
     `- category: one of ${MEMORY_CATEGORIES.join(" | ")}`,
     `- type: one of ${MEMORY_TYPES.join(" | ")}`,
@@ -287,7 +289,8 @@ export function parseMemoryPatch(text) {
     for (const item of parsed.writes) {
       if (!item || typeof item !== "object") return null;
       const file = typeof item.file === "string" ? item.file.trim() : "";
-      const content = typeof item.content === "string" ? item.content : "";
+      if (typeof item.content !== "string" || !item.content.trim()) return null;
+      const content = item.content;
       if (!isMemoryItemFileName(file)) return null;
       if (Buffer.byteLength(content, "utf8") > MEMORY_MAX_ITEM_BYTES) return null;
       writes.push({ file, content });
@@ -310,27 +313,15 @@ export function parseMemoryPatch(text) {
     for (const item of parsed.appends) {
       if (!item || typeof item !== "object") return null;
       const file = typeof item.file === "string" ? item.file.trim() : "";
-      const content = typeof item.content === "string" ? item.content : "";
+      if (typeof item.content !== "string" || !item.content.trim()) return null;
+      const content = item.content;
       if (!isMemoryItemFileName(file)) return null;
       if (Buffer.byteLength(content, "utf8") > MEMORY_MAX_ITEM_BYTES) return null;
       appends.push({ file, content });
     }
   }
 
-  let index;
-  if (parsed.index !== undefined) {
-    if (typeof parsed.index !== "string") return null;
-    if (Buffer.byteLength(parsed.index, "utf8") > MEMORY_MAX_INDEX_BYTES) return null;
-    index = parsed.index;
-  }
-
-  return { writes, appends, deletes, ...(index !== undefined ? { index } : {}) };
-}
-
-function isIndexOverBudget(content) {
-  const trimmed = (content ?? "").trim();
-  if (!trimmed) return false;
-  return trimmed.split("\n").length > MEMORY_INDEX_MAX_LINES || trimmed.length > MEMORY_INDEX_MAX_CHARS;
+  return { writes, appends, deletes };
 }
 
 export function buildConsolidationPrompt({ index, manifest, today }) {
@@ -349,10 +340,10 @@ export function buildConsolidationPrompt({ index, manifest, today }) {
   return [
     "Consolidate the workspace memory directory below.",
     `Today is ${todayStr} (UTC).`,
-    "Goals: merge duplicate/overlapping memories into canonical topic files, delete superseded or contradictory memories, normalize frontmatter, and tighten MEMORY.md to one concise pointer line per file.",
+    "Goals: merge duplicate/overlapping memories into canonical topic files, delete superseded or contradictory memories, and normalize frontmatter. The index is maintained by the plugin; never return it.",
     "Do NOT invent new facts. Preserve confirmed user decisions and constraints.",
     "Return ONLY a JSON object with this shape (omit keys with no changes):",
-    '{"writes":[{"file":"kebab-case.md","content":"..."}],"deletes":["duplicate.md"],"index":"- [Title](file.md) — hook\\n"}',
+    '{"writes":[{"file":"kebab-case.md","content":"..."}],"deletes":["duplicate.md"]}',
     `- Only use \`writes\` on files NOT marked \`truncated\`.`,
     "- Large memory sets are trimmed: some files may be missing from <current_files> and the index may be truncated. Never delete or rewrite a file you were not shown, and do not treat the index as exhaustive.",
     `- Keep frontmatter fields: name, description, category (${MEMORY_CATEGORIES.join("|")}), type (${MEMORY_TYPES.join("|")}), source (${MEMORY_SOURCES.join("|")}), confirmed, lastConfirmed.`,
@@ -367,12 +358,13 @@ export function buildConsolidationPrompt({ index, manifest, today }) {
  * the host denies any `hostWrite` input above 64 KiB, so drop the oldest manifests (and
  * shrink an oversized index) until the serialized payload fits.
  */
-export function buildConsolidationRequest({
+function buildBudgetedRequest({
   providerId,
   modelId,
   index,
   manifest,
-  system = CONSOLIDATION_SYSTEM_PROMPT,
+  system,
+  render,
   maxInputBytes = HOST_REQUEST_BUDGET_BYTES,
 }) {
   const measure = (indexText, entries) =>
@@ -381,7 +373,7 @@ export function buildConsolidationRequest({
         providerId,
         modelId,
         system,
-        prompt: buildConsolidationPrompt({ index: indexText, manifest: entries }),
+        prompt: render({ index: indexText, manifest: entries }),
       }),
     );
 
@@ -395,6 +387,7 @@ export function buildConsolidationRequest({
   while (entries.length > 0 && measure(indexText, entries) > maxInputBytes) {
     omittedFiles.unshift(entries.pop().name);
   }
+  if (indexText && measure(indexText, entries) > maxInputBytes) indexText = "(index omitted)";
   if (measure(indexText, entries) > maxInputBytes) {
     throw budgetError("prompt_too_large", "Consolidation prompt exceeds the host write budget");
   }
@@ -404,10 +397,20 @@ export function buildConsolidationRequest({
       providerId,
       modelId,
       system,
-      prompt: buildConsolidationPrompt({ index: indexText, manifest: entries }),
+      prompt: render({ index: indexText, manifest: entries }),
     },
     omittedFiles,
+    visibility: modelVisibility(entries),
   };
+}
+
+export function buildConsolidationRequest(options) {
+  return buildBudgetedRequest({ system: CONSOLIDATION_SYSTEM_PROMPT, ...options, render: buildConsolidationPrompt });
+}
+
+export function buildExtractionRequest({ transcript, ...options }) {
+  return buildBudgetedRequest({ ...options, system: "You maintain persistent workspace memory. Return only the requested JSON.",
+    render: (args) => buildExtractionPrompt({ ...args, transcript }) });
 }
 
 /**
@@ -416,32 +419,27 @@ export function buildConsolidationRequest({
  */
 export function chunkApplyWriteOps(
   ops,
-  { maxInputBytes = HOST_REQUEST_BUDGET_BYTES, maxBatches = HOST_MAX_WRITES_PER_CALL } = {},
+  { maxInputBytes = HOST_REQUEST_BUDGET_BYTES, maxBatches = HOST_MAX_WRITES_PER_CALL, groups } = {},
 ) {
   if (!Array.isArray(ops) || ops.length === 0) {
     throw budgetError("invalid_params", "Expected non-empty ops array");
   }
   const baseBytes = utf8Bytes(JSON.stringify({ op: "applyBatch", ops: [] }));
-  const opBytes = ops.map((op) => utf8Bytes(JSON.stringify(op)));
   const batches = [];
   let current = [];
   let used = baseBytes;
-  for (let i = 0; i < ops.length; i += 1) {
-    const extra = opBytes[i] + (current.length > 0 ? 1 : 0);
-    if (baseBytes + opBytes[i] > maxInputBytes) {
-      throw budgetError(
-        "apply_too_large",
-        `Memory item is too large to write in one request (${opBytes[i]} bytes)`,
-      );
+  for (const group of groups ?? ops.map(op => [op])) {
+    const size = utf8Bytes(JSON.stringify(group)) - 2;
+    if (group.length > 64 || baseBytes + size > maxInputBytes) {
+      throw budgetError("apply_too_large", "A change group is too large for one host write");
     }
-    if (current.length > 0 && used + extra > maxInputBytes) {
+    if (current.length && (current.length + group.length > 64 || used + 1 + size > maxInputBytes)) {
       batches.push(current);
-      current = [ops[i]];
-      used = baseBytes + opBytes[i];
-      continue;
+      current = [];
+      used = baseBytes;
     }
-    current.push(ops[i]);
-    used += extra;
+    used += (current.length ? 1 : 0) + size;
+    current.push(...group);
   }
   if (current.length > 0) batches.push(current);
   if (batches.length > maxBatches) {
@@ -451,138 +449,4 @@ export function chunkApplyWriteOps(
     );
   }
   return batches;
-}
-
-/**
- * 纯函数构建整理变更预览：结合过期清理、模型合并提议与索引对账，生成结构化 diff 与
- * 带 `expectedSha256` / `expectedMissing` 乐观并发令牌的原子批写计划。零磁盘写入。
- */
-export function buildConsolidationPreview({
-  currentIndex,
-  currentIndexSha256,
-  currentFiles,
-  expiryDays = 0,
-  now = Date.now(),
-  modelPatch = null,
-  truncatedFiles = [],
-  today,
-}) {
-  const todayStr = today ?? new Date(now).toISOString().slice(0, 10);
-  const truncatedSet = new Set(truncatedFiles);
-  const fileMap = new Map();
-  for (const f of currentFiles) {
-    const fileName = f.path.startsWith(`${MEMORY_DIR}/`) ? f.path.slice(MEMORY_DIR.length + 1) : f.path;
-    if (!isMemoryItemFileName(fileName)) continue;
-    fileMap.set(fileName, {
-      fileName,
-      path: `${MEMORY_DIR}/${fileName}`,
-      content: f.content,
-      sha256: f.sha256 ?? sha256Hex(f.content),
-      mtimeMs: f.mtimeMs ?? now,
-    });
-  }
-
-  const nextFiles = new Map([...fileMap.entries()].map(([k, v]) => [k, v.content]));
-  const reasonByFile = new Map();
-
-  for (const [fileName, entry] of fileMap.entries()) {
-    const verdict = resolveMemoryExpiry({
-      content: entry.content,
-      mtimeMs: entry.mtimeMs,
-      now,
-      expiryDays,
-    });
-    if (verdict.expired) {
-      nextFiles.delete(fileName);
-      reasonByFile.set(fileName, verdict.reason === "expires" ? "expired" : "idle");
-    }
-  }
-
-  if (modelPatch) {
-    for (const del of modelPatch.deletes) {
-      if (fileMap.has(del)) {
-        nextFiles.delete(del);
-        if (!reasonByFile.has(del)) reasonByFile.set(del, "merge");
-      }
-    }
-    for (const write of modelPatch.writes) {
-      if (truncatedSet.has(write.file)) continue;
-      const normalized = normalizeMemoryItem(write.content, { fileName: write.file, today: todayStr });
-      if (normalized.content !== fileMap.get(write.file)?.content) {
-        nextFiles.set(write.file, normalized.content);
-        reasonByFile.set(write.file, "merge");
-      }
-    }
-    for (const append of modelPatch.appends) {
-      const base = nextFiles.get(append.file) ?? "";
-      const sep = base && !base.endsWith("\n") ? "\n" : "";
-      const combined = `${base}${sep}${append.content}`;
-      if (Buffer.byteLength(combined, "utf8") <= MEMORY_MAX_ITEM_BYTES) {
-        nextFiles.set(append.file, combined);
-        reasonByFile.set(append.file, "merge");
-      }
-    }
-  }
-
-  const allItemEntries = [...nextFiles.entries()].map(([fileName, content]) => ({ fileName, content }));
-  const proposedBaseIndex =
-    modelPatch?.index !== undefined && !isIndexOverBudget(modelPatch.index)
-      ? modelPatch.index
-      : currentIndex;
-  const reconciled = buildReconciledIndexText({
-    currentIndex: proposedBaseIndex ?? null,
-    items: allItemEntries,
-  });
-
-  const changes = [];
-  const ops = [];
-
-  for (const fileName of new Set([...fileMap.keys(), ...nextFiles.keys()])) {
-    const prev = fileMap.get(fileName);
-    const next = nextFiles.get(fileName);
-    const path = `${MEMORY_DIR}/${fileName}`;
-    if (!prev && next !== undefined) {
-      const op = { op: "write", path, content: next, expectedMissing: true };
-      ops.push(op);
-      changes.push({ kind: "add", path, fileName, reason: reasonByFile.get(fileName) ?? "merge", before: "", after: next, op });
-    } else if (prev && next === undefined) {
-      const op = { op: "delete", path, expectedSha256: prev.sha256 };
-      ops.push(op);
-      changes.push({ kind: "delete", path, fileName, reason: reasonByFile.get(fileName) ?? "expired", before: prev.content, after: "", op });
-    } else if (prev && next !== undefined && prev.content !== next) {
-      const op = { op: "write", path, content: next, expectedSha256: prev.sha256 };
-      ops.push(op);
-      changes.push({ kind: "update", path, fileName, reason: reasonByFile.get(fileName) ?? "normalize", before: prev.content, after: next, op });
-    }
-  }
-
-  if (reconciled.indexText !== null && reconciled.indexText !== (currentIndex ?? null)) {
-    const op =
-      currentIndex !== null && currentIndex !== undefined && currentIndexSha256
-        ? { op: "write", path: MEMORY_INDEX_PATH, content: reconciled.indexText, expectedSha256: currentIndexSha256 }
-        : { op: "write", path: MEMORY_INDEX_PATH, content: reconciled.indexText, expectedMissing: true };
-    ops.push(op);
-    changes.push({
-      kind: currentIndex !== null && currentIndex !== undefined ? "update" : "add",
-      path: MEMORY_INDEX_PATH,
-      fileName: "MEMORY.md",
-      reason: "reconcile",
-      before: currentIndex ?? "",
-      after: reconciled.indexText,
-      op,
-    });
-  }
-
-  const summary = {
-    additions: changes.filter((c) => c.kind === "add").length,
-    updates: changes.filter((c) => c.kind === "update").length,
-    deletions: changes.filter((c) => c.kind === "delete").length,
-  };
-
-  return {
-    summary,
-    changes,
-    ops,
-    generatedAt: now,
-  };
 }

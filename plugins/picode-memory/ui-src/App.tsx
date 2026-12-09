@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { connectMemoryBridge, type JobSnapshot } from "./bridge.js";
-import { ConsolidatePanel, type ConsolidationPreview } from "./ConsolidatePanel.js";
+import { ConsolidatePanel, type ConsolidationPreview, type DetailPage, type FileOutcome } from "./ConsolidatePanel.js";
 import { categoryLabel, resolveLocale, t, type Locale } from "./i18n.js";
 import {
   BADGE,
@@ -63,6 +63,8 @@ function isCapabilityDenied(code: string | undefined): boolean {
   return code === "capability_denied" || code === "capability_not_granted";
 }
 
+type PendingJob = { method: string; id?: string; previewId?: string; early: Map<string, JobSnapshot> };
+
 export function App() {
   const bridge = useMemo(() => connectMemoryBridge(), []);
   const [locale, setLocale] = useState<Locale>(() => resolveLocale(navigator.language));
@@ -73,6 +75,7 @@ export function App() {
   });
   const [models, setModels] = useState<ModelOption[]>([]);
   const [loading, setLoading] = useState(true);
+  const [partial, setPartial] = useState(false);
   const [remoteUnsupported, setRemoteUnsupported] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -86,18 +89,19 @@ export function App() {
 
   const [job, setJob] = useState<JobSnapshot | null>(null);
   const [preview, setPreview] = useState<ConsolidationPreview | null>(null);
-  const [applyingPreview, setApplyingPreview] = useState(false);
-  const [conflictMsg, setConflictMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<FileOutcome[] | null>(null);
+  const epoch = useRef(0);
+  const activeJob = useRef<PendingJob | null>(null);
   const legacyCheckedRef = useRef(false);
   const localeRef = useRef(locale);
   localeRef.current = locale;
   const configRef = useRef(config);
   configRef.current = config;
 
-  const refreshData = useCallback(async () => {
+  const refreshOnce = useCallback(async () => {
     const activeLocale = localeRef.current;
     setLoading(true);
-    setBannerError(null);
     const [cfgRes, modelsRes] = await Promise.all([
       bridge.call("loadConfig"),
       bridge.call("listModels"),
@@ -133,9 +137,12 @@ export function App() {
     const memRes = await bridge.call("listMemories", {
       expiryDays: nextCfg.values.expiryDays ?? 90,
     });
+    if (memRes.outcome !== "ok") setPartial(true);
     if (memRes.outcome === "ok" && memRes.data) {
       setRemoteUnsupported(false);
-      setItems((memRes.data as { items?: MemoryItem[] }).items ?? []);
+      const page = memRes.data as { items?: MemoryItem[]; complete: boolean };
+      setItems(page.items ?? []);
+      setPartial(!page.complete);
     } else if (isCapabilityDenied(memRes.code)) {
       setBannerError(t(activeLocale, "permissionMissing", { cap: "workspace.files.read" }));
     } else if (memRes.message?.toLowerCase().includes("local workspace") || memRes.code === "remote_unsupported") {
@@ -146,8 +153,84 @@ export function App() {
     setLoading(false);
   }, [bridge]);
 
+  const inFlight = useRef<Promise<void> | null>(null);
+  const queued = useRef(false);
+  const refreshData = useCallback(() => {
+    if (inFlight.current) { queued.current = true; return inFlight.current; }
+    const run = async () => { do { queued.current = false; await refreshOnce(); } while (queued.current); };
+    inFlight.current = run().finally(() => { inFlight.current = null; });
+    return inFlight.current;
+  }, [refreshOnce]);
   const refreshDataRef = useRef(refreshData);
   refreshDataRef.current = refreshData;
+
+  const checkStatus = useCallback(async (id?: string) => {
+    const generation = epoch.current;
+    const res = await bridge.call("consolidateStatus", id ? { previewId: id } : undefined);
+    if (generation !== epoch.current) return;
+    if (res.outcome !== "ok") {
+      if (id) { setReview([]); setBannerError(res.message ?? t(localeRef.current, "errorApplyConsolidate")); }
+      return;
+    }
+    const data = res.data as { status: string; preview?: ConsolidationPreview; outcomes?: FileOutcome[] };
+    if (data?.preview) {
+      setPreview(data.preview);
+      setReview(data.status === "ready" ? null : data.outcomes ?? []);
+    }
+  }, [bridge]);
+
+  const receiveJob = useCallback((snap: JobSnapshot) => {
+    const active = activeJob.current;
+    if (!active || snap.method !== active.method) return;
+    if (!active.id) { active.early.set(snap.jobId, snap); return; }
+    if (snap.jobId !== active.id) return;
+    setJob(snap);
+    if (snap.status === "running") return;
+    activeJob.current = null;
+    setBusy(false);
+    const payload = snap.data as { status?: string; outcomes?: FileOutcome[] } | undefined;
+    if (snap.status === "completed" && payload?.status === "preview") {
+      setPreview(snap.data as ConsolidationPreview);
+      setReview(null);
+    } else if (snap.status === "completed" && payload?.status === "ok") {
+      setPreview(null);
+      setReview(null);
+      void refreshDataRef.current();
+    } else if (payload?.status === "review") {
+      setReview(payload.outcomes ?? []);
+      void refreshDataRef.current();
+    } else {
+      if (active.previewId) { setReview([]); void checkStatus(active.previewId); }
+      if (snap.status !== "cancelled") setBannerError(snap.message ?? t(localeRef.current, "errorConsolidateFailed"));
+    }
+  }, [checkStatus]);
+
+  const startJob = async (method: string, params: Record<string, unknown>, previewId?: string) => {
+    if (activeJob.current) return;
+    epoch.current++;
+    const active: PendingJob = { method, previewId, early: new Map() };
+    activeJob.current = active;
+    setBusy(true);
+    setBannerError(null);
+    const res = await bridge.startJob(method, params);
+    if (activeJob.current !== active) return;
+    if (res.status === "jobState" && res.job) {
+      active.id = res.job.jobId;
+      receiveJob(active.early.get(active.id) ?? res.job);
+      active.early.clear();
+    } else {
+      activeJob.current = null;
+      setBusy(false);
+      setBannerError(res.message ?? t(localeRef.current, "errorStartConsolidate"));
+      if (previewId) { setReview([]); void checkStatus(previewId); }
+    }
+  };
+
+  const loadDetail = useCallback(async (id: string, index: number, page: number) => {
+    const res = await bridge.call("consolidateDetail", { previewId: id, index, page });
+    if (res.outcome !== "ok") throw new Error(res.message ?? res.code);
+    return res.data as DetailPage;
+  }, [bridge]);
 
   useEffect(() => {
     const offApp = bridge.onAppearance((app) => {
@@ -162,29 +245,15 @@ export function App() {
     const offInv = bridge.onInvalidated(() => {
       void refreshDataRef.current();
     });
-    const offJob = bridge.onJobUpdated((snap) => {
-      setJob(snap);
-      if (snap.status === "completed" && snap.data && typeof snap.data === "object") {
-        const payload = snap.data as { status?: string } & ConsolidationPreview;
-        if (payload.status === "preview") {
-          setPreview(payload);
-          setConflictMsg(null);
-        }
-      } else if (snap.status === "failed") {
-        setBannerError(
-          isCapabilityDenied(snap.code)
-            ? t(localeRef.current, "permissionMissing", { cap: "app.models.complete" })
-            : (snap.message || t(localeRef.current, "errorConsolidateFailed")),
-        );
-      }
-    });
-    void refreshDataRef.current();
+    const offJob = bridge.onJobUpdated(receiveJob);
+    const initial = epoch.current;
+    void refreshDataRef.current().then(() => { if (epoch.current === initial) void checkStatus(); });
     return () => {
       offApp();
       offInv();
       offJob();
     };
-  }, [bridge]);
+  }, [bridge, checkStatus, receiveJob]);
 
   const updateConfigField = async (patch: { set?: Record<string, unknown>; clear?: string[] }) => {
     const res = await bridge.call("saveConfig", patch);
@@ -203,7 +272,7 @@ export function App() {
     if (!editing) return;
     setSaving(true);
     setEditorError(null);
-    const res = await bridge.call("saveMemory", {
+    const params = {
       fileName: editing.fileName,
       content: editing.content,
       ...(editing.mode === "create"
@@ -211,7 +280,11 @@ export function App() {
         : editing.expectedSha256
           ? { expectedSha256: editing.expectedSha256 }
           : {}),
-    });
+    };
+    if (new TextEncoder().encode(JSON.stringify(params)).length > 60 * 1024) {
+      setSaving(false); setEditorError(t(locale, "tooLarge")); return;
+    }
+    const res = await bridge.call("saveMemory", params);
     setSaving(false);
     if (res.outcome !== "ok") {
       setEditorError(
@@ -261,44 +334,24 @@ export function App() {
       setBannerError(t(locale, "noModelWarning"));
       return;
     }
-    setBannerError(null);
-    setConflictMsg(null);
     setPreview(null);
-    const res = await bridge.startJob("consolidatePreview", {
-      model: chosenModel,
-      expiryDays: config.values.expiryDays ?? 90,
-    });
-    if (res.status === "jobState" && res.job) {
-      setJob(res.job);
-    } else {
-      setBannerError(
-        isCapabilityDenied(res.code)
-          ? t(locale, "permissionMissing", { cap: "app.models.complete" })
-          : (res.message ?? t(locale, "errorStartConsolidate")),
-      );
-    }
+    setReview(null);
+    await startJob("consolidatePreview", { model: chosenModel, expiryDays: config.values.expiryDays ?? 90 });
   };
 
-  const handleApplyConsolidate = async () => {
-    if (!preview) return;
-    setApplyingPreview(true);
-    setConflictMsg(null);
-    const res = await bridge.call("consolidateApply", { ops: preview.ops });
-    setApplyingPreview(false);
-    if (res.outcome !== "ok") {
-      setBannerError(
-        isCapabilityDenied(res.code)
-          ? t(locale, "permissionMissing", { cap: "workspace.files.write" })
-          : (res.message ?? t(locale, "errorApplyConsolidate")),
-      );
-      return;
+  const discard = async () => {
+    const id = preview?.previewId;
+    epoch.current++;
+    if (id) {
+      setBusy(true);
+      const res = await bridge.call("consolidateDiscard", { previewId: id });
+      setBusy(false);
+      if (res.outcome !== "ok" && res.code !== "preview_expired" && res.code !== "invalid_preview") {
+        setBannerError(res.message ?? t(locale, "errorApplyConsolidate"));
+        return;
+      }
     }
-    if ((res.data as { status?: string } | undefined)?.status === "conflict") {
-      setConflictMsg(t(locale, "previewConflict"));
-      return;
-    }
-    setPreview(null);
-    await refreshData();
+    setPreview(null); setReview(null);
   };
 
   const filteredItems = useMemo(() => {
@@ -347,7 +400,7 @@ export function App() {
           ) : (
             <button
               type="button"
-              disabled={remoteUnsupported}
+              disabled={remoteUnsupported || partial || busy || loading}
               onClick={() => void handleStartConsolidate()}
               data-testid="memory-consolidate-btn"
               className={BTN_OUTLINE}
@@ -404,6 +457,7 @@ export function App() {
           {t(locale, "remoteUnsupported")}
         </div>
       ) : null}
+      {partial && <div role="status" className="mx-4 mt-3" data-testid="memory-partial">{t(locale, "partial")}</div>}
       {bannerError ? (
         <div
           role="alert"
@@ -527,13 +581,13 @@ export function App() {
         <ConsolidatePanel
           locale={locale}
           preview={preview}
-          applying={applyingPreview}
-          conflictMessage={conflictMsg}
-          onConfirm={() => void handleApplyConsolidate()}
-          onDiscard={() => {
-            setPreview(null);
-            setConflictMsg(null);
-          }}
+          key={preview.previewId ?? "empty"}
+          busy={busy}
+          review={review}
+          load={loadDetail}
+          onConfirm={() => preview.previewId && void startJob("consolidateApply", { previewId: preview.previewId }, preview.previewId)}
+          onDiscard={() => void discard()}
+          onCheck={() => void checkStatus(preview.previewId ?? undefined)}
         />
       ) : null}
 

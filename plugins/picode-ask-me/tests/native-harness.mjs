@@ -11,8 +11,10 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const RUNTIME_PATH = join(ROOT, "src", "native.mjs");
 
-export function startRuntime() {
-  const child = spawn(process.execPath, [RUNTIME_PATH], { stdio: ["pipe", "pipe", "pipe"] });
+export const RICH_RUNTIME_PATH = join(ROOT, "src", "rich.mjs");
+
+export function startRuntime(entry = RUNTIME_PATH) {
+  const child = spawn(process.execPath, [entry], { stdio: ["pipe", "pipe", "pipe"] });
   // 子进程收口后宿主仍可能 close stdin：端到端测试里吞掉 EPIPE，不让它变成未处理异常。
   child.stdin.on("error", () => {});
   const messages = [];
@@ -83,8 +85,8 @@ export function startRuntime() {
   };
 }
 
-export async function withRuntime(run) {
-  const runtime = startRuntime();
+export async function withRuntime(run, entry) {
+  const runtime = startRuntime(entry);
   try {
     return await run(runtime);
   } finally {

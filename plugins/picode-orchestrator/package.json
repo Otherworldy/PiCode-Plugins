@@ -1,6 +1,6 @@
 {
   "name": "picode-orchestrator",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Coordinate planner, executor, and review models in one session through PiCode's native model menu and stage-aware routing.",
   "license": "MIT",
   "type": "module",

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { checkHostBoundaries } from "./host-boundaries.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Run through the ZCode checkout's tsx loader; only the fake providers are ever contacted.
@@ -13,14 +15,25 @@ const { createDelegateProvider } = await host(`${pi}/model-delegate.ts`);
 const { PluginGuiHub } = await host(`${pi}/plugin-gui-hub.ts`);
 const { ModelRuntime } = await host("node_modules/@earendil-works/pi-coding-agent/dist/index.js");
 const { InMemoryCredentialStore } = await host("node_modules/@earendil-works/pi-ai/dist/index.js");
-const root = await mkdtemp(join(process.env.PICODE_TEST_TMP ?? "D:/tmp", "picode-orchestrator-"));
+const root = await mkdtemp(join(process.env.PICODE_TEST_TMP ?? (process.platform === "win32" ? "D:/tmp" : tmpdir()), "picode-orchestrator-"));
 const agentDir = join(root, "agent");
 await mkdir(agentDir);
 const hub = new PluginGuiHub();
 const sessions = [];
 const transcripts = new Map();
 const thinkingByModel = new Map();
-const entryPath = resolve(dirname(fileURLToPath(import.meta.url)), "../extensions/orchestrator.mjs");
+const scenarios = new Map();
+const pluginRoot = process.env.PICODE_TEST_PLUGIN_DIR ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const entryPath = join(pluginRoot, "extensions", "orchestrator.mjs");
+const { parsePluginUiContribution } = await host("apps/picode-cli/packages/plugin-sdk/src/native-ui/parse.ts");
+const manifest = JSON.parse(await readFile(join(pluginRoot, ".picode-plugin/plugin.json"), "utf8"));
+const capsule = manifest.contributions.entries.find(e => e.slot === "session.capsule.section");
+assert.equal(capsule?.surfaceId, "orchestrator-activity");
+const parsed = parsePluginUiContribution({ raw: capsule, declaredVersion: 1, hostVersion: 1 });
+assert.ok(parsed.contribution, JSON.stringify(parsed.issues));
+const isolationCases = new Set(["task-a", "task-b", "task-same-model", "task-after-rewind"]);
+const readState = session => hub.readSurfaceSnapshot({ pluginId: "picode-orchestrator@offline", surfaceId: "orchestrator-activity",
+  workspaceKey: session.cwd, sessionId: session.sessionId }).state;
 const credentials = new InMemoryCredentialStore();
 const modelRuntime = await ModelRuntime.create({ credentials, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
 
@@ -35,8 +48,11 @@ try {
       const transcript = transcripts.get(key) ?? [];
       transcripts.set(key, transcript);
       transcript.push({ modelId, users, tools: tools.map((tool) => tool.name) });
-      if (transcript.length === 1) {
-        yield { type: "tool_call", id: "plan", name: "handoff_to_executor", arguments: { goal: key, plan: "Implement fixture change", verification: "Run the fixture test", escalateWhen: "Fixture fails", requireReview: true } };
+      if (scenarios.has(key)) {
+        yield* await scenarios.get(key)({ modelId, thought: thoughtRequests.at(-1), messages, tools: transcript.at(-1).tools });
+      } else if (transcript.length === 1) {
+        yield { type: "tool_call", id: "plan", name: "handoff_to_executor", arguments: { goal: key, plan: "Implement fixture change", verification: "Run the fixture test", escalateWhen: "Fixture fails", requireReview: true,
+          ...((isolationCases.has(key) || key === "task-long-execution") && { checks: [{ id: "V1", expect: "Fixture contains the expected text", action: { tool: "read", arguments: { path: "fixture.txt" } } }] }) } };
       } else if (key === "task-verification-failed" && transcript.length <= 3) {
         yield { type: "tool_call", id: `failed-${transcript.length}`, name: "read", arguments: { path: "missing-verification-fixture.txt" } };
       } else if (key === "task-verification-failed" && transcript.length === 4) {
@@ -67,7 +83,9 @@ try {
       } else if (key === "task-long-execution" && transcript.length <= 31) {
         yield { type: "tool_call", id: `step-${transcript.length}`, name: "read", arguments: { path: "fixture.txt" } };
       } else if (transcript.length === (key === "task-long-execution" ? 32 : 2)) {
-        yield { type: "tool_call", id: "review", name: "handoff_to_planner", arguments: { reason: "completed", summary: "Fixture tests passed", changedFiles: [] } };
+        if (key === "task-a" || key === "task-same-model") yield { type: "tool_call", id: "scoped-proof", name: "read", arguments: { path: "fixture.txt" } };
+        yield { type: "tool_call", id: "review", name: "handoff_to_planner", arguments: { reason: "completed", summary: "Fixture tests passed", changedFiles: [],
+          ...((isolationCases.has(key) || key === "task-long-execution") && { results: [{ id: "V1", verdict: "supported", refs: [key === "task-long-execution" ? "step-31" : "scoped-proof"] }] }) } };
       } else {
         yield { type: "text", text: "Verified the fixture." };
       }
@@ -87,15 +105,19 @@ try {
   const capabilities = {
     listSubagents: async () => [],
     nativePluginPiExtensions: async ({ cwd, sessionId }) => {
-      const pluginId = "picode-orchestrator@offline";
-      const minted = hub.mintSessionHandle({ pluginId, workspaceKey: cwd, sessionId });
-      return { entries: [{ pluginId, entryPath, gui: minted.handle, isModelRegistrationCurrent: () => true }], dispose: minted.dispose };
+      const sources = [["picode-orchestrator@offline", entryPath], ["picode-plan@offline", fileURLToPath(new URL("../../picode-plan/extensions/plan.ts", import.meta.url))]];
+      const handles = sources.map(([pluginId]) => hub.mintSessionHandle({ pluginId, workspaceKey: cwd, sessionId }));
+      return {
+        entries: sources.map(([pluginId, entryPath], i) => ({ pluginId, entryPath, gui: handles[i].handle, isModelRegistrationCurrent: () => true })),
+        dispose: () => handles.forEach((handle) => handle.dispose()),
+      };
     },
   };
   const registry = new HostSessionRegistry({ storageRoot: root, nativeSessionsRoot: join(root, "sessions"), createSession: createSdkSessionFactory({ agentDir, modelRuntime, capabilities }), capabilities, profile: "continuous", loadExtensions: true, pluginGuiHub: hub, readTitleSummarySettings: async () => ({ enabled: false }) });
   for (const id of ["a", "b", "c"]) {
     const workspacePath = join(root, id);
     await mkdir(workspacePath);
+    await writeFile(join(workspacePath, "fixture.txt"), "fixture\n");
     sessions.push(await registry.create({ workspacePath }));
   }
   const start = async (session, id) => {
@@ -133,6 +155,9 @@ try {
     assert.deepEqual(ordinaryTools[2], ordinaryTools[0]);
   };
   await Promise.all([start(sessions[0], "a"), start(sessions[1], "b")]);
+  assert.equal(readState(sessions[0]).verification.supported, 1);
+  assert.deepEqual([readState(sessions[1]).verification.pending, readState(sessions[1]).verification.caveat], [1, "invalid-evidence"]);
+  for (const s of sessions.slice(0,2)) assert.deepEqual(readState(s).roles.map(r => r.routes), [1,1,1]);
   assert.deepEqual(Object.fromEntries(thinkingByModel), {
     "planner-a": ["max"], "planner-b": ["high", "high"], executor: ["low", "low"], review: ["medium"],
   });
@@ -161,20 +186,27 @@ try {
   await send("task-same-model", selected);
   assert.deepEqual(thoughts, ["high", "off", "low"]);
 
+  assert.equal(readState(session).verification.supported, 1);
+  assert.deepEqual(readState(session).roles.map(r => r.routes), [1,1,1]);
   const anchor = session.readSessionTree().findLast((entry) => entry.role === "user");
   assert.ok(anchor);
   await session.setModel(oneModel.providerId, oneModel.modelId);
   await session.navigateTree(anchor.id);
+  assert.equal(readState(session).visible, false);
+  assert.deepEqual(readState(session).verification.checks, []);
+  assert.deepEqual(readState(session).roles.map(r => r.routes), [0,0,0]);
   const restored = session.getCurrentModelSelection();
   assert.equal(restored?.modelId, selected.modelId);
   assert.equal(restored.options?.pluginConfiguration, pluginConfiguration);
   thoughts.length = 0;
   await send("task-after-rewind", { ...selected, pluginConfiguration: restored.options.pluginConfiguration });
   assert.deepEqual(thoughts, ["high", "off", "low"]);
-  await writeFile(join(root, "c", "fixture.txt"), "fixture\n");
+  assert.deepEqual([readState(session).verification.supported, readState(session).verification.caveat], [0,"invalid-evidence"]);
   thoughts.length = 0;
   await send("task-long-execution", selected);
   assert.deepEqual(thoughts, ["high", ...Array(31).fill("off"), "low"]);
+  assert.deepEqual(readState(session).roles.map(r => r.routes), [1,31,1]);
+  assert.equal(readState(session).verification.supported, 1);
   const last = session.readSessionTree().find(({ leaf }) => leaf);
   assert.equal(last?.role, "assistant");
   assert.equal(last.preview, "Verified the fixture.");
@@ -188,6 +220,7 @@ try {
   assert.equal(recoveryLeaf?.role, "assistant");
   assert.equal(recoveryLeaf.preview, "Verified the fixture.");
 
+  await checkHostBoundaries({ session, send, scenarios, hub });
   await session.setModel(oneModel.providerId, oneModel.modelId);
   await send("task-normal-model", oneModel);
   const normalTools = transcripts.get("task-normal-model").at(-1).tools;
@@ -197,5 +230,5 @@ try {
 } finally {
   await Promise.all(sessions.map((session) => session.dispose()));
   hub.dispose();
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 3 });
 }

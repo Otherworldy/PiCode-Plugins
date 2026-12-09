@@ -6,20 +6,17 @@ import {
   isMemoryItemFileName,
   MEMORY_DEFAULT_EXPIRY_DAYS,
   MEMORY_DIR,
-  MEMORY_INDEX_FILE,
   MEMORY_INDEX_PATH,
   normalizeMemoryFileName,
   normalizeMemoryItem,
   parseMemoryFrontmatter,
   resolveMemoryExpiry,
-  sha256Hex,
+  MEMORY_MAX_ITEM_BYTES,
   splitModelIdentifier,
 } from "../src/memory-format.mjs";
 import {
-  buildConsolidationPreview,
   buildConsolidationRequest,
   buildManifestFromFiles,
-  chunkApplyWriteOps,
   HOST_WRITE_INPUT_MAX_BYTES,
   parseMemoryPatch,
 } from "../src/memory-extraction.mjs";
@@ -28,18 +25,20 @@ import {
   planLegacyConfigImport,
 } from "../src/legacy-config.mjs";
 
+import { buildMemoryPlan, fail as makeError, matchesVersion, originalVersion } from "../src/memory-plan.mjs";
+import { FRAME_BUDGET, jsonBytes, readDirectory, workspaceIO } from "./workspace-io.mjs";
+
+import { stagePreview, applyPreview, readDetail, inspectPreview, discardPreview } from "./preview-store.mjs";
+
 const PROTOCOL_VERSION = 1;
 const send = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
-
-function makeError(code, message) {
-  return Object.assign(new Error(message), { code });
-}
 
 function createHostBridge() {
   const sequences = new Map();
   const pendingReads = new Map();
   const pendingWrites = new Map();
   const cancelledCalls = new Set();
+  const lanes = { hostRead: Promise.resolve(), hostWrite: Promise.resolve() };
 
   function nextSeq(callId) {
     const seq = (sequences.get(callId) ?? 0) + 1;
@@ -83,6 +82,7 @@ function createHostBridge() {
   }
 
   function cancelCall(callId) {
+    if (!sequences.has(callId)) return;
     cancelledCalls.add(callId);
     for (const map of [pendingReads, pendingWrites]) {
       for (const [key, waiter] of map.entries()) {
@@ -94,113 +94,64 @@ function createHostBridge() {
     }
   }
 
+  // Concurrent page actions share the same host slots. In particular a second
+  // in-flight write is denied by the host even if the user granted permission.
+  function enqueue(kind, ...args) {
+    const result = lanes[kind].then(() => hostRequest(kind, ...args));
+    lanes[kind] = result.catch(() => {});
+    return result;
+  }
   return {
-    hostRead: (callId, cap, input) => hostRequest("hostRead", callId, cap, input),
-    hostWrite: (callId, cap, input) => hostRequest("hostWrite", callId, cap, input),
+    begin: id => sequences.set(id, 0),
+    end: id => { sequences.delete(id); cancelledCalls.delete(id); },
+    hostRead: (...args) => enqueue("hostRead", ...args),
+    hostWrite: (...args) => enqueue("hostWrite", ...args),
     settleHostResult,
     cancelCall,
   };
 }
 
-function summarizeMemorySnapshot(files, expiryDays = 0, now = Date.now()) {
-  let indexFile = null;
-  const itemEntries = [];
-  for (const file of files) {
-    if (file.path === MEMORY_INDEX_PATH) {
-      indexFile = file;
-      continue;
-    }
-    if (!file.path.startsWith(`${MEMORY_DIR}/`)) continue;
-    const fileName = file.path.slice(MEMORY_DIR.length + 1);
-    if (!isMemoryItemFileName(fileName)) continue;
-    itemEntries.push({
-      fileName,
-      path: file.path,
-      content: file.content,
-      sha256: file.sha256 ?? sha256Hex(file.content),
-      bytes: file.bytes ?? Buffer.byteLength(file.content, "utf8"),
-      mtimeMs: file.mtimeMs ?? now,
-    });
+function listView(snapshot, expiryDays) {
+  const items = [];
+  let bytes = 0;
+  let truncated = snapshot.truncated;
+  for (const entry of snapshot.items.sort((a, b) => b.mtimeMs - a.mtimeMs || a.fileName.localeCompare(b.fileName))) {
+    const item = { ...entry, frontmatter: parseMemoryFrontmatter(entry.content), expiry: resolveMemoryExpiry({ ...entry, expiryDays }) };
+    bytes += jsonBytes(item) + 1;
+    if (bytes > FRAME_BUDGET - 48 * 1024) { truncated = true; break; }
+    items.push(item);
   }
-
-  const reconciled = buildReconciledIndexText({
-    currentIndex: indexFile?.content ?? null,
-    items: itemEntries,
-  });
-
-  const items = itemEntries
-    .map((entry) => ({
-      fileName: entry.fileName,
-      path: entry.path,
-      content: entry.content,
-      sha256: entry.sha256,
-      bytes: entry.bytes,
-      mtimeMs: entry.mtimeMs,
-      frontmatter: parseMemoryFrontmatter(entry.content),
-      expiry: resolveMemoryExpiry({
-        content: entry.content,
-        mtimeMs: entry.mtimeMs,
-        now,
-        expiryDays,
-      }),
-    }))
-    .sort((a, b) => (b.mtimeMs - a.mtimeMs) || a.fileName.localeCompare(b.fileName, "en"));
-
-  return {
-    index: indexFile?.content ?? null,
-    indexSha256: indexFile?.sha256 ?? null,
-    indexNeedsReconcile: reconciled.changed,
-    items,
-  };
+  return { items, truncated, skipped: snapshot.skipped, missing: snapshot.missing, complete: snapshot.complete && !truncated };
 }
 
-async function readMemoryBatch(bridge, callId) {
-  const res = await bridge.hostRead(callId, "workspace.files.read", {
-    op: "readBatch",
-    prefix: MEMORY_DIR,
-    recursive: false,
-  });
-  if (res.status === "denied") throw makeError("capability_denied", "workspace.files.read is not granted");
-  if (res.status !== "ok" || !res.output || res.output.status !== "ok") {
-    throw makeError("workspace_unavailable", "Unable to read .pi/memory directory");
+async function editOne(io, params, deleting) {
+  const name = normalizeMemoryFileName(params.fileName);
+  if (!name || !isMemoryItemFileName(name)) throw makeError("invalid_filename", "Invalid memory filename");
+  if (!deleting && typeof params.content !== "string") throw makeError("invalid_params", "Missing memory content");
+  const create = !deleting && params.expectedMissing === true;
+  if (create ? params.expectedSha256 !== undefined : !/^[0-9a-f]{64}$/.test(params.expectedSha256 ?? "")) {
+    throw makeError("invalid_params", "Supply the version opened for editing, or expectedMissing for creation");
   }
-  return res.output.files ?? [];
-}
-
-function validateApplyOps(ops) {
-  if (!Array.isArray(ops) || ops.length === 0) {
-    throw makeError("invalid_params", "Expected non-empty ops array");
+  const path = MEMORY_DIR + "/" + name;
+  const read = await io.paths([path, MEMORY_INDEX_PATH]);
+  if (read.truncated || read.skipped.length) throw makeError("incomplete_snapshot", "Cannot verify the file and its index");
+  const file = read.files.find(f => f.path === path);
+  const index = read.files.find(f => f.path === MEMORY_INDEX_PATH);
+  const version = create ? { expectedMissing: true } : { expectedSha256: params.expectedSha256 };
+  if (!matchesVersion(version, file?.sha256 ?? null)) return { status: "conflict", conflicts: [{ path }] };
+  const content = deleting ? null : normalizeMemoryItem(params.content, { fileName: name }).content;
+  if (content !== null && Buffer.byteLength(content) > MEMORY_MAX_ITEM_BYTES) throw makeError("file_too_large", "Memory item is too large");
+  const ops = [deleting ? { op: "delete", path, ...version } : { op: "write", path, content, ...version }];
+  const rec = buildReconciledIndexText({ currentIndex: index?.content ?? null, complete: false,
+    items: deleting ? [] : [{ fileName: name, content }], removed: deleting ? [name] : [] });
+  if (rec.changed) ops.push({ op: "write", path: MEMORY_INDEX_PATH, content: rec.indexText, ...originalVersion(index) });
+  try {
+    await io.batch(ops);
+    return { status: "ok", fileName: name, path };
+  } catch (err) {
+    if (err.code === "conflict") return { status: "conflict", conflicts: err.conflicts };
+    throw err;
   }
-  const validated = [];
-  for (const op of ops) {
-    if (!op || typeof op !== "object") throw makeError("invalid_params", "Invalid batch op");
-    if (typeof op.path !== "string" || !op.path.startsWith(`${MEMORY_DIR}/`)) {
-      throw makeError("invalid_params", "Batch op path must reside under .pi/memory/");
-    }
-    const fileName = op.path.slice(MEMORY_DIR.length + 1);
-    if (fileName !== MEMORY_INDEX_FILE && !isMemoryItemFileName(fileName)) {
-      throw makeError("invalid_params", `Invalid memory filename: ${fileName}`);
-    }
-    if (op.op === "write") {
-      if (typeof op.content !== "string") throw makeError("invalid_params", "Write op needs content");
-      validated.push({
-        op: "write",
-        path: op.path,
-        content: op.content,
-        ...(op.expectedSha256 ? { expectedSha256: op.expectedSha256 } : {}),
-        ...(op.expectedMissing ? { expectedMissing: true } : {}),
-      });
-    } else if (op.op === "delete") {
-      validated.push({
-        op: "delete",
-        path: op.path,
-        ...(op.expectedSha256 ? { expectedSha256: op.expectedSha256 } : {}),
-      });
-    } else {
-      throw makeError("invalid_params", "Unsupported op type");
-    }
-  }
-  return validated;
 }
 
 export async function handleAction(bridge, callId, action, rawInput) {
@@ -208,14 +159,15 @@ export async function handleAction(bridge, callId, action, rawInput) {
     ? rawInput.params
     : {};
 
+  const io = workspaceIO(bridge, callId);
   switch (action) {
     case "listMemories": {
-      const files = await readMemoryBatch(bridge, callId);
+      const snapshot = await readDirectory(io);
       const expiryDays =
         typeof params.expiryDays === "number" && Number.isFinite(params.expiryDays)
           ? Math.max(0, Math.floor(params.expiryDays))
           : 0;
-      return summarizeMemorySnapshot(files, expiryDays);
+      return listView(snapshot, expiryDays);
     }
 
     case "loadConfig": {
@@ -294,204 +246,36 @@ export async function handleAction(bridge, callId, action, rawInput) {
       return res.output;
     }
 
-    case "saveMemory": {
-      const fileName = normalizeMemoryFileName(params.fileName);
-      if (!fileName) throw makeError("invalid_filename", "Memory filename must be lowercase kebab/alphanumeric .md");
-      if (typeof params.content !== "string") throw makeError("invalid_params", "Memory content must be a string");
-
-      const files = await readMemoryBatch(bridge, callId);
-      const existingSnapshot = summarizeMemorySnapshot(files);
-      const existing = existingSnapshot.items.find((item) => item.fileName === fileName);
-      const normalized = normalizeMemoryItem(params.content, { fileName });
-
-      const nextItems = existingSnapshot.items.filter((item) => item.fileName !== fileName);
-      nextItems.push({ fileName, content: normalized.content });
-      const reconciled = buildReconciledIndexText({
-        currentIndex: existingSnapshot.index,
-        items: nextItems,
-      });
-
-      const targetPath = `${MEMORY_DIR}/${fileName}`;
-      const ops = [
-        {
-          op: "write",
-          path: targetPath,
-          content: normalized.content,
-          ...(params.expectedMissing === true
-            ? { expectedMissing: true }
-            : typeof params.expectedSha256 === "string"
-              ? { expectedSha256: params.expectedSha256 }
-              : existing
-                ? { expectedSha256: existing.sha256 }
-                : { expectedMissing: true }),
-        },
-      ];
-      if (reconciled.changed && reconciled.indexText !== null) {
-        ops.push({
-          op: "write",
-          path: MEMORY_INDEX_PATH,
-          content: reconciled.indexText,
-          ...(existingSnapshot.index !== null && existingSnapshot.indexSha256
-            ? { expectedSha256: existingSnapshot.indexSha256 }
-            : { expectedMissing: true }),
-        });
-      }
-
-      const writeRes = await bridge.hostWrite(callId, "workspace.files.write", {
-        op: "applyBatch",
-        ops,
-      });
-      if (writeRes.status === "denied") throw makeError("capability_denied", "workspace.files.write is not granted");
-      if (writeRes.status !== "ok") throw makeError("write_failed", "Failed to save memory file");
-      if (writeRes.output?.status === "conflict") {
-        return { status: "conflict", conflicts: writeRes.output.conflicts ?? [] };
-      }
-      return { status: "ok", fileName, path: targetPath };
-    }
-
-    case "deleteMemory": {
-      const fileName = typeof params.fileName === "string" ? params.fileName.trim() : "";
-      if (!isMemoryItemFileName(fileName)) throw makeError("invalid_filename", "Invalid memory filename");
-
-      const files = await readMemoryBatch(bridge, callId);
-      const existingSnapshot = summarizeMemorySnapshot(files);
-      const existing = existingSnapshot.items.find((item) => item.fileName === fileName);
-      if (!existing) return { status: "ok", alreadyMissing: true };
-
-      const remaining = existingSnapshot.items.filter((item) => item.fileName !== fileName);
-      const reconciled = buildReconciledIndexText({
-        currentIndex: existingSnapshot.index,
-        items: remaining,
-      });
-      const ops = [
-        {
-          op: "delete",
-          path: existing.path,
-          expectedSha256:
-            typeof params.expectedSha256 === "string" ? params.expectedSha256 : existing.sha256,
-        },
-      ];
-      if (reconciled.changed && reconciled.indexText !== null && existingSnapshot.indexSha256) {
-        ops.push({
-          op: "write",
-          path: MEMORY_INDEX_PATH,
-          content: reconciled.indexText,
-          expectedSha256: existingSnapshot.indexSha256,
-        });
-      }
-
-      const writeRes = await bridge.hostWrite(callId, "workspace.files.write", {
-        op: "applyBatch",
-        ops,
-      });
-      if (writeRes.status === "denied") throw makeError("capability_denied", "workspace.files.write is not granted");
-      if (writeRes.status !== "ok") throw makeError("write_failed", "Failed to delete memory file");
-      if (writeRes.output?.status === "conflict") {
-        return { status: "conflict", conflicts: writeRes.output.conflicts ?? [] };
-      }
-      return { status: "ok", fileName };
-    }
+    case "saveMemory": return editOne(io, params, false);
+    case "deleteMemory": return editOne(io, params, true);
 
     case "consolidatePreview": {
-      const files = await readMemoryBatch(bridge, callId);
-      const expiryDays =
-        typeof params.expiryDays === "number" && Number.isFinite(params.expiryDays)
-          ? Math.max(0, Math.floor(params.expiryDays))
-          : MEMORY_DEFAULT_EXPIRY_DAYS;
-      const snapshot = summarizeMemorySnapshot(files, expiryDays);
-      if (snapshot.items.length === 0) {
-        return {
-          status: "preview",
-          summary: { additions: 0, updates: 0, deletions: 0 },
-          changes: [],
-          ops: [],
-          generatedAt: Date.now(),
-        };
+      const snapshot = await readDirectory(io);
+      if (!snapshot.complete) throw makeError("incomplete_snapshot", "Some memory files could not be read. Global consolidation is disabled.");
+      const expiryDays = Number.isFinite(params.expiryDays) ? Math.max(0, Math.floor(params.expiryDays)) : MEMORY_DEFAULT_EXPIRY_DAYS;
+      const now = Date.now();
+      const active = snapshot.items.filter(f => !resolveMemoryExpiry({ ...f, now, expiryDays }).expired);
+      const manifest = buildManifestFromFiles(active);
+      let patch = null, visibility = new Map();
+      if (manifest.length) {
+        const model = splitModelIdentifier(params.model);
+        if (!model) throw makeError("no_model_selected", "Select a consolidation model");
+        const built = buildConsolidationRequest({ ...model, index: snapshot.index?.content ?? null, manifest });
+        visibility = built.visibility;
+        const out = await io.write("app.models.complete", built.request);
+        if (out.status !== "ok") throw makeError(out.code ?? "completion_failed", out.message ?? "Model request failed");
+        patch = parseMemoryPatch(out.text);
+        if (!patch) throw makeError("invalid_model_output", "Invalid model proposal");
       }
-
-      const parsedModel = splitModelIdentifier(params.model);
-      const providerId =
-        typeof params.providerId === "string" && params.providerId.trim()
-          ? params.providerId.trim()
-          : parsedModel?.providerId;
-      const modelId =
-        typeof params.modelId === "string" && params.modelId.trim()
-          ? params.modelId.trim()
-          : parsedModel?.modelId;
-      if (!providerId || !modelId) {
-        throw makeError("no_model_selected", "Select an extraction model before consolidating memories");
-      }
-
-      const activeForModel = snapshot.items
-        .filter((item) => !item.expiry.expired)
-        .map((item) => ({
-          path: item.path,
-          content: item.content,
-          bytes: item.bytes,
-          mtimeMs: item.mtimeMs,
-        }));
-      const manifest = buildManifestFromFiles(activeForModel);
-
-      let modelPatch = null;
-      if (manifest.length > 0) {
-        const { request } = buildConsolidationRequest({
-          providerId,
-          modelId,
-          index: snapshot.index,
-          manifest,
-        });
-        const compRes = await bridge.hostWrite(callId, "app.models.complete", request);
-        if (compRes.status === "denied") {
-          throw makeError("capability_denied", "app.models.complete is not granted");
-        }
-        if (compRes.status !== "ok" || !compRes.output) {
-          throw makeError("completion_failed", "Background model completion failed");
-        }
-        if (compRes.output.status === "rejected") {
-          throw makeError(compRes.output.code || "completion_rejected", compRes.output.message || "Model completion rejected");
-        }
-        modelPatch = parseMemoryPatch(compRes.output.text);
-        if (!modelPatch) {
-          throw makeError("invalid_model_output", "Model consolidation response was not valid JSON patch");
-        }
-      }
-
-      // Anything the model did not see in full (preview-truncated, budget-omitted, or dropped by
-      // the manifest cap) must not be overwritten blindly.
-      const fullyShown = new Set(manifest.filter((entry) => !entry.truncated).map((entry) => entry.name));
-      const truncatedFiles = activeForModel
-        .map((file) => file.path.slice(MEMORY_DIR.length + 1))
-        .filter((fileName) => !fullyShown.has(fileName));
-
-      const preview = buildConsolidationPreview({
-        currentIndex: snapshot.index,
-        currentIndexSha256: snapshot.indexSha256,
-        currentFiles: files,
-        expiryDays,
-        modelPatch,
-        truncatedFiles,
-      });
-      return { status: "preview", ...preview };
+      const plan = buildMemoryPlan({ snapshot, now, expiryDays, archiveExpired: true, visibility, patch });
+      return stagePreview(io, plan);
     }
-
-    case "consolidateApply": {
-      const ops = validateApplyOps(params.ops);
-      const batches = chunkApplyWriteOps(ops);
-      let appliedCount = 0;
-      for (const batch of batches) {
-        const writeRes = await bridge.hostWrite(callId, "workspace.files.write", {
-          op: "applyBatch",
-          ops: batch,
-        });
-        if (writeRes.status === "denied") throw makeError("capability_denied", "workspace.files.write is not granted");
-        if (writeRes.status !== "ok") throw makeError("write_failed", "Failed to apply consolidation");
-        if (writeRes.output?.status === "conflict") {
-          return { status: "conflict", conflicts: writeRes.output.conflicts ?? [], appliedCount };
-        }
-        appliedCount += Array.isArray(writeRes.output?.applied) ? writeRes.output.applied.length : batch.length;
-      }
-      return { status: "ok", appliedCount };
-    }
+    case "consolidateApply":
+      if (Object.keys(params).some(k => k !== "previewId")) throw makeError("invalid_params", "Only a preview ID can be confirmed");
+      return applyPreview(io, params.previewId);
+    case "consolidateDetail": return readDetail(io, params);
+    case "consolidateStatus": return inspectPreview(io, params.previewId);
+    case "consolidateDiscard": return discardPreview(io, params.previewId);
 
     default:
       throw makeError("unknown_action", `Unsupported action: ${action}`);
@@ -523,6 +307,7 @@ export async function main() {
       continue;
     }
     if (frame.type === "call") {
+      bridge.begin(frame.id);
       void handleAction(bridge, frame.id, frame.action, frame.input).then(
         (output) => {
           send({ type: "result", version: PROTOCOL_VERSION, id: frame.id, output });
@@ -540,7 +325,7 @@ export async function main() {
             message: (error instanceof Error ? error.message : String(error)).slice(0, 1500) || "Runner error",
           });
         },
-      );
+      ).finally(() => bridge.end(frame.id));
     }
   }
 }

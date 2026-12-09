@@ -1,6 +1,6 @@
 {
   "name": "picode-orchestrator",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "displayName": "Orchestrator",
   "displayNameI18n": {
     "zh-CN": "模型编排",
@@ -182,6 +182,144 @@
               "cancelTitle": { "$i18n": { "zh-CN": "取消", "en-US": "Cancel" } }
             }
           ]
+        }
+      },
+      {
+        "id": "orchestrator-capsule",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.capsule.section",
+        "scope": "session",
+        "surfaceId": "orchestrator-activity",
+        "renderer": "native",
+        "title": "Orchestrator",
+        "titleI18n": {
+          "en-US": "Orchestrator",
+          "zh-CN": "模型编排"
+        },
+        "icon": "workflow",
+        "capabilities": [],
+        "view": {
+          "type": "collapsible",
+          "variant": "section",
+          "defaultOpen": false,
+          "when": {
+            "$bind": "visible",
+            "fallback": false
+          },
+          "header": {
+            "type": "row",
+            "justify": "between",
+            "align": "center",
+            "gap": "xs",
+            "children": [
+              {
+                "type": "text",
+                "text": "Orchestrator",
+                "size": "base"
+              },
+              {
+                "type": "text",
+                "text": {
+                  "$i18n": {
+                    "en-US": "{valueEn}",
+                    "zh-CN": "{valueZh}"
+                  },
+                  "params": {
+                    "valueEn": {
+                      "$bind": "headlineEn"
+                    },
+                    "valueZh": {
+                      "$bind": "headlineZh"
+                    }
+                  }
+                },
+                "size": "sm",
+                "tone": "subtle"
+              }
+            ]
+          },
+          "body": {
+            "type": "column",
+            "gap": "xs",
+            "children": [
+              {
+                "type": "text",
+                "text": {
+                  "$i18n": {
+                    "en-US": "{valueEn}",
+                    "zh-CN": "{valueZh}"
+                  },
+                  "params": {
+                    "valueEn": {
+                      "$bind": "evidenceEn"
+                    },
+                    "valueZh": {
+                      "$bind": "evidenceZh"
+                    }
+                  }
+                },
+                "size": "sm"
+              },
+              {
+                "type": "list",
+                "each": {
+                  "$bind": "roles",
+                  "fallback": []
+                },
+                "template": {
+                  "type": "text",
+                  "size": "sm",
+                  "text": {
+                    "$i18n": {
+                      "en-US": "{role}: {routes} routes ({retries} retries), {completed} completed, {failed} failed, {truncated} truncated, {aborted} aborted, {routeErrors} route errors · {seconds}s",
+                      "zh-CN": "{role}：路由 {routes}（重试 {retries}），完成 {completed}、失败 {failed}、截断 {truncated}、取消 {aborted}、路由错误 {routeErrors} · {seconds} 秒"
+                    },
+                    "params": {
+                      "role": {
+                        "$bind": "$item.role"
+                      },
+                      "routes": {
+                        "$bind": "$item.routes"
+                      },
+                      "retries": {
+                        "$bind": "$item.retries"
+                      },
+                      "completed": {
+                        "$bind": "$item.completed"
+                      },
+                      "failed": {
+                        "$bind": "$item.failed"
+                      },
+                      "truncated": {
+                        "$bind": "$item.truncated"
+                      },
+                      "aborted": {
+                        "$bind": "$item.aborted"
+                      },
+                      "routeErrors": {
+                        "$bind": "$item.routeErrors"
+                      },
+                      "seconds": {
+                        "$bind": "$item.seconds"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "type": "text",
+                "text": {
+                  "$i18n": {
+                    "en-US": "Stage time includes tools and waits. Routes are not billed requests.",
+                    "zh-CN": "阶段耗时含工具执行和等待；路由次数不等于供应商扣费次数。"
+                  }
+                },
+                "size": "sm",
+                "tone": "subtle"
+              }
+            ]
+          }
         }
       }
     ]

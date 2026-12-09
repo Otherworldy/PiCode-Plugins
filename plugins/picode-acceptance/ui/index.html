@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>需求验收单</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script defer src="./vendor/marked.umd.js"></script>
+    <script defer src="./vendor/purify.min.js"></script>
+    <script defer src="./app.js"></script>
+  </head>
+  <body>
+    <svg aria-hidden="true" class="bank" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <symbol id="i-list" viewBox="0 0 24 24">
+          <path
+            d="m3 6 1.4 1.4L7 4.8M10 6h11M3 12l1.4 1.4L7 10.8M10 12h11M3 18l1.4 1.4L7 16.8M10 18h11"
+          />
+        </symbol>
+        <symbol id="i-chat" viewBox="0 0 24 24">
+          <path d="M20 12a7 7 0 0 1-7 7H8l-5 3 1.4-5A7 7 0 0 1 3 12V9a6 6 0 0 1 6-6h4" />
+          <path
+            d="M18 2c.5 2.8 1.1 3.4 4 4-2.9.6-3.5 1.2-4 4-.6-2.8-1.2-3.4-4-4 2.8-.6 3.4-1.2 4-4Z"
+          />
+        </symbol>
+        <symbol id="i-monitor" viewBox="0 0 24 24">
+          <rect x="3" y="4" width="18" height="13" rx="2" />
+          <path d="M12 17v3m-4 0h8" />
+        </symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 7v5l3 2" />
+        </symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12 5 5 10-11" /></symbol>
+        <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6 12h12" /></symbol>
+        <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
+        <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></symbol>
+        <symbol id="i-contrast" viewBox="0 0 24 24">
+          <path d="M5 4v12a3 3 0 0 0 3 3h10M5 11h5a4 4 0 0 0 4-4V4m-3 3 3-3 3 3m-2 9 3 3-3 3" />
+        </symbol>
+        <symbol id="i-clip" viewBox="0 0 24 24">
+          <path d="m8 13 6.6-6.6a3 3 0 0 1 4.3 4.2l-8.6 8.6A4.5 4.5 0 0 1 4 12.8l9-9" />
+        </symbol>
+        <symbol id="i-sliders" viewBox="0 0 24 24">
+          <path d="M4 7h6m4 0h6M4 17h9m4 0h3" />
+          <circle cx="12" cy="7" r="2" />
+          <circle cx="15" cy="17" r="2" />
+        </symbol>
+      </defs>
+    </svg>
+
+    <main id="list-page" class="panel">
+      <header class="toolbar">
+        <div class="head">
+          <h1 class="title text-ui-base">
+            <svg class="icon mini" aria-hidden="true"><use href="#i-list"></use></svg
+            ><span id="title"></span>
+          </h1>
+          <button type="button" class="button assist text-ui-caption" id="assist" hidden>
+            <svg class="icon mini" aria-hidden="true"><use href="#i-chat"></use></svg><span></span>
+          </button>
+        </div>
+        <div class="tools" id="tools" hidden>
+          <div class="filters">
+            <button type="button" class="filter text-ui-caption" id="all">
+              <span></span><span class="count text-ui-xs"></span>
+            </button>
+            <button type="button" class="filter text-ui-caption" id="filter">
+              <span></span><span class="count text-ui-xs"></span>
+            </button>
+          </div>
+          <div class="progress text-ui-sm">
+            <progress id="progress" max="1" value="0"></progress><span id="counts"></span>
+          </div>
+        </div>
+      </header>
+      <p id="summary" class="empty" role="status">正在连接 PiCode…</p>
+      <p id="list-notice" class="note text-ui-sm" role="status" hidden></p>
+      <section id="rows" class="items"></section>
+    </main>
+    <main id="detail-page" class="panel detail" hidden>
+      <nav class="detail-nav">
+        <button type="button" class="button ghost" id="back">
+          <svg class="icon mini back-arrow" aria-hidden="true"><use href="#i-chevron"></use></svg
+          ><span></span></button
+        ><span id="ordinal" class="mono text-ui-sm muted"></span>
+      </nav>
+      <article class="detail-scroll" id="scroller" tabindex="0">
+        <div class="detail-inner">
+          <header class="item" id="detail-head">
+            <div class="subject">
+              <h1 id="subject" tabindex="-1"></h1>
+              <span id="detail-status"></span>
+            </div>
+            <p class="meta text-ui-sm" id="meta"></p>
+          </header>
+          <section
+            class="decision-result"
+            id="decision-result"
+            aria-live="polite"
+            aria-atomic="true"
+            hidden
+          >
+            <svg class="icon mini" aria-hidden="true"><use href="#i-clock"></use></svg>
+            <div>
+              <h2 class="text-ui-base" id="decision-title"></h2>
+              <p id="decision-message"></p>
+            </div>
+          </section>
+          <section class="reading">
+            <h2 id="expect-label"></h2>
+            <p id="behavior"></p>
+          </section>
+          <section class="reading" id="doc-section" hidden>
+            <div class="doc-head">
+              <h2 id="doc-title"></h2>
+              <button
+                type="button"
+                id="doc-toggle"
+                class="doc-toggle text-ui-sm"
+                aria-controls="doc-reading doc-source"
+              ></button>
+            </div>
+            <div class="md-reader" id="doc-reading"></div>
+            <pre id="doc-source" class="md-source text-ui-sm" tabindex="0" hidden></pre>
+          </section>
+          <div class="reading" id="checks"></div>
+          <div class="reading" id="evidence"></div>
+          <p id="detail-notice" class="note text-ui-sm" role="status" hidden></p>
+        </div>
+      </article>
+      <footer class="decision-bar">
+        <button type="button" id="secondary" class="button ghost"></button
+        ><button type="button" id="primary" class="button primary"></button>
+      </footer>
+    </main>
+    <dialog
+      id="entry-dialog"
+      class="entry-dialog"
+      aria-labelledby="dialog-title"
+      aria-describedby="dialog-item"
+    >
+      <header class="dialog-head">
+        <h2 id="dialog-title" class="text-ui-base"></h2>
+        <p id="dialog-item" class="text-ui-sm muted"></p>
+      </header>
+      <form class="form dialog-body" id="entry-form"></form>
+      <p class="dialog-error text-ui-sm" id="dialog-error" role="status" hidden></p>
+      <footer class="dialog-foot">
+        <button type="button" id="cancel" class="button ghost"></button
+        ><button type="button" id="save" class="button primary"></button>
+      </footer>
+    </dialog>
+  </body>
+</html>

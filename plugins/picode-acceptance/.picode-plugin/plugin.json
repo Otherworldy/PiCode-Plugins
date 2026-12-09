@@ -1,0 +1,158 @@
+{
+  "name": "picode-acceptance",
+  "version": "0.3.2",
+  "displayName": "Acceptance sheet",
+  "displayNameI18n": {
+    "en-US": "Acceptance sheet",
+    "zh-CN": "需求验收单"
+  },
+  "description": "Confirm observable behavior, find false-positive tests and review actual evidence for this session.",
+  "descriptionI18n": {
+    "en-US": "Confirm observable behavior, find false-positive tests and review actual evidence for this session.",
+    "zh-CN": "在会话内确认预期、找出假通过的测试，按场景核对实际运行证据。"
+  },
+  "keywords": [
+    "picode-plugin",
+    "acceptance",
+    "testing",
+    "evidence"
+  ],
+  "piExtensions": [
+    "extensions/acceptance.ts"
+  ],
+  "toolLabels": {
+    "acceptance": {
+      "title": "Acceptance sheet",
+      "titleI18n": {
+        "en-US": "Acceptance sheet",
+        "zh-CN": "需求验收单"
+      }
+    }
+  },
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "acceptance-mode",
+        "kind": "mode",
+        "version": 1,
+        "modeId": "acceptance",
+        "title": "Acceptance",
+        "titleI18n": {
+          "en-US": "Acceptance",
+          "zh-CN": "需求验收"
+        },
+        "description": "Confirm expected behavior and review test evidence for this session.",
+        "descriptionI18n": {
+          "zh-CN": "为当前会话确认预期行为并核对测试证据。"
+        },
+        "icon": "list-checks",
+        "exclusive": true,
+        "exclusiveGroup": "session-mode",
+        "slashCommand": "acceptance",
+        "promptSection": "Acceptance mode: ask only questions that change the delivered behavior. Use acceptance to propose a falsifiable example per target, link the assertions you inspected, and report failures, gaps and evidence. A successful command is not a user sign-off."
+      },
+      {
+        "id": "acceptance-sheet",
+        "kind": "ui",
+        "version": 1,
+        "slot": "workspace.sidePane.tab",
+        "scope": "session",
+        "surfaceId": "acceptance-sheet",
+        "renderer": "page",
+        "title": "Acceptance sheet",
+        "titleI18n": {
+          "en-US": "Acceptance sheet",
+          "zh-CN": "需求验收单"
+        },
+        "icon": "list-checks",
+        "page": {
+          "entry": "ui/index.html"
+        },
+        "actions": [
+          {
+            "id": "confirm",
+            "title": "Confirm expectation",
+            "titleI18n": {
+              "en-US": "Confirm expectation",
+              "zh-CN": "确认预期"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          },
+          {
+            "id": "revise",
+            "title": "Request revision",
+            "titleI18n": {
+              "en-US": "Request revision",
+              "zh-CN": "退回修改"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          },
+          {
+            "id": "review",
+            "title": "Record verification",
+            "titleI18n": {
+              "en-US": "Record verification",
+              "zh-CN": "登记核验"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          },
+          {
+            "id": "assist",
+            "title": "Ask the agent",
+            "titleI18n": {
+              "en-US": "Ask the agent",
+              "zh-CN": "请 Agent 协助"
+            },
+            "access": "write",
+            "requires": [],
+            "gesture": true
+          },
+          {
+            "id": "readDocument",
+            "title": "Read verification notes",
+            "titleI18n": {
+              "zh-CN": "读取核验说明"
+            },
+            "access": "read",
+            "requires": []
+          }
+        ]
+      },
+      {
+        "id": "open-acceptance",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.composer.toolbar",
+        "scope": "session",
+        "surfaceId": "acceptance-sheet",
+        "targetSurfaceId": "acceptance-sheet",
+        "renderer": "native",
+        "title": "Acceptance sheet",
+        "titleI18n": {
+          "en-US": "Acceptance sheet",
+          "zh-CN": "需求验收单"
+        },
+        "icon": "list-checks",
+        "badge": {
+          "$bind": "badge",
+          "fallback": ""
+        },
+        "view": {
+          "type": "badge",
+          "label": {
+            "$bind": "badge",
+            "fallback": ""
+          },
+          "tone": "neutral"
+        }
+      }
+    ]
+  }
+}

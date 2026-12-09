@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createWorkflow } from '../src/workflow.mjs';
 
 const tools = { outcome: 'completed', hasTools: true, failedTools: 0 };
-const prose = { ...tools, hasTools: false };
+const prose = { ...tools, hasTools: false, hasFinalText: true };
 const failedBatch = { ...tools, failedTools: 2 };
 
 function start(options) {
@@ -45,7 +45,7 @@ test('starts idle and exposes read-only state and records', () => {
   assert.deepEqual(workflow.records, [{ phase: 'plan', reason: 'started' }]);
 });
 
-test('queues both handoffs until the tool batch ends and gives Planner the final response', () => {
+test('queues both handoffs until the tool batch ends and settles a verified Review response', () => {
   const workflow = start();
   assert.equal(workflow.handoffToPlanner(), false);
   assert.deepEqual(workflow.finishTurn(tools), { continue: true });
@@ -70,14 +70,14 @@ test('queues both handoffs until the tool batch ends and gives Planner the final
   assert.equal(workflow.handoffToExecutor(), false);
 
   assert.equal(workflow.handoffToPlanner({
-    reason: 'Implementation complete', summary: 'Search tests passed', changedFiles: ['src/search.mjs'],
+    reason: 'completed', summary: 'Search tests passed', changedFiles: ['src/search.mjs'],
   }), true);
   assert.equal(workflow.handoffToPlanner(), false);
   assert.equal(workflow.phase, 'execute');
   assert.equal(workflow.pending.phase, 'review');
   const reviewTurn = workflow.finishTurn(tools);
   assert.equal(reviewTurn.continue, true);
-  assert.match(reviewTurn.instruction, /Review the Executor/);
+  assert.match(reviewTurn.instruction, /^Review:/);
   assert.match(reviewTurn.instruction, /Search tests passed/);
   assert.match(reviewTurn.instruction, /src\/search\.mjs/);
   assert.equal(workflow.phase, 'review');
@@ -85,6 +85,7 @@ test('queues both handoffs until the tool batch ends and gives Planner the final
   assert.deepEqual(workflow.finishTurn(tools), { continue: true });
   assert.equal(workflow.phase, 'review');
   assert.deepEqual(workflow.finishTurn(prose), { continue: false });
+  workflow.settle();
   assert.equal(workflow.phase, 'done');
   assert.deepEqual(workflow.records.map(({ phase }) => phase), ['plan', 'execute', 'review', 'done']);
 });
@@ -109,7 +110,7 @@ test('a queued handoff cannot commit without a completed tool batch', () => {
 test('a blocked Executor returns to planning and Planner can request revisions from review', () => {
   const workflow = start();
   enterExecution(workflow);
-  assert.equal(workflow.handoffToPlanner({ reason: 'Blocked', blockers: ['Fixture is unavailable'] }), true);
+  assert.equal(workflow.handoffToPlanner({ reason: 'blocked', blockers: ['Fixture is unavailable'] }), true);
   assert.equal(workflow.pending.phase, 'plan');
   const replan = workflow.finishTurn(tools);
   assert.equal(replan.continue, true);
@@ -117,24 +118,82 @@ test('a blocked Executor returns to planning and Planner can request revisions f
   assert.equal(workflow.phase, 'plan');
 
   enterExecution(workflow);
-  workflow.handoffToPlanner({ blockers: [] });
+  workflow.handoffToPlanner({ reason: 'completed', blockers: [] });
   workflow.finishTurn(tools);
   assert.equal(workflow.phase, 'review');
   enterExecution(workflow, { goal: 'Address review feedback' });
 });
 
-test('an Executor without a handoff is reclaimed and only Planner finalizes', () => {
+test('an implicit return retains the Executor note and a legacy flag cannot skip Review', () => {
   for (const requireReview of [true, false]) {
     const workflow = start();
     enterExecution(workflow, { requireReview });
     const turn = workflow.finishTurn(prose);
     assert.equal(turn.continue, true);
-    assert.equal(turn.suppressResponse, true);
-    assert.match(turn.instruction, requireReview ? /Review the Executor/ : /Summarize the available execution results/);
+    assert.equal(turn.suppressResponse, undefined);
+    assert.match(turn.instruction, /^Review:/);
     assert.equal(workflow.phase, 'review');
     assert.deepEqual(workflow.finishTurn(prose), { continue: false });
+    workflow.settle();
     assert.equal(workflow.phase, 'done');
   }
+});
+
+test('return reasons route to planning without requiring blockers', () => {
+  for (const reason of ['verification_failed', 'unexpected_interface', 'design_choice', 'blocked', 'completed']) {
+    const w = start();
+    enterExecution(w);
+    w.handoffToPlanner({ reason, summary: 'fixture' });
+    w.finishTurn(tools);
+    assert.equal(w.phase, reason === 'completed' ? 'review' : 'plan', reason);
+  }
+  const w = start();
+  enterExecution(w);
+  w.handoffToPlanner({ reason: 'completed', blockers: ['unresolved'] });
+  w.finishTurn(tools);
+  assert.equal(w.phase, 'plan');
+});
+
+test('mixed completion goes to Review explicitly marked unverified', () => {
+  const w = start();
+  enterExecution(w);
+  w.handoffToPlanner({ reason: 'completed' });
+  assert.match(w.finishTurn(failedBatch).instruction, /unverified/);
+  assert.equal(w.phase, 'review');
+});
+
+test('empty Review gets one correction; error and truncation cannot finalize a stale answer', () => {
+  const empty = { ...prose, hasFinalText: false };
+  const w = start();
+  enterExecution(w);
+  w.finishTurn(prose);
+  assert.match(w.finishTurn(empty).instruction, /^Review:/);
+  assert.ok(w.finishTurn(empty).notice);
+  w.settle();
+  assert.equal(lastReason(w), 'empty-review');
+  for (const interrupted of [{ ...prose, outcome: 'error' }, { ...prose, truncated: true }]) {
+    const w = start();
+    enterExecution(w);
+    w.finishTurn(prose);
+    w.finishTurn(prose);
+    w.finishTurn(interrupted);
+    assert.equal(w.phase, 'review');
+    w.settle();
+    assert.equal(w.phase, 'blocked');
+  }
+});
+
+test('guidance pending during prose stays with the current role', () => {
+  const w = start();
+  for (const role of ['plan', 'execute', 'review']) {
+    assert.equal(w.phase, role);
+    assert.deepEqual(w.finishTurn({ ...prose, pendingUser: true }), { continue: true });
+    assert.equal(w.phase, role);
+    if (role === 'plan') enterExecution(w);
+    else w.finishTurn(prose);
+  }
+  w.settle();
+  assert.equal(w.phase, 'done');
 });
 
 test('Planner gets one corrective continuation for premature prose', () => {
@@ -190,6 +249,7 @@ test('long execution keeps processing tools and still hands off to review', () =
   assert.equal(workflow.finishTurn(tools).continue, true);
   assert.equal(workflow.phase, 'review');
   assert.deepEqual(workflow.finishTurn(prose), { continue: false });
+  workflow.settle();
   assert.equal(workflow.phase, 'done');
 });
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -231,6 +231,35 @@ describe("picode-memory Pi extension lifecycle", () => {
     // 5. session_shutdown prunes expired.md into .expired/
     await fake.emit("session_shutdown", {});
     assert.equal(existsSync(join(memRoot, "expired.md")), false);
-    assert.equal(existsSync(join(memRoot, ".expired", "expired.md")), true);
+    const archived = (await readdir(join(memRoot, ".expired"))).filter(n => /^[a-f0-9]{64}-expired\.md$/.test(n));
+    assert.equal(archived.length, 1);
+    assert.match(await readFile(join(memRoot, ".expired", archived[0]), "utf8"), /Expired/);
+  });
+  it("keeps a concurrent manual edit and does not replay a pending append on session restore", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "memory-cas-"));
+    roots.push(cwd);
+    const root = join(cwd, ".pi", "memory");
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "rule.md"), "Original");
+    let calls = 0;
+    const config = { values: { enabled: true, autoExtract: true, expiryDays: 0 }};
+    const onComplete = async () => {
+      calls++;
+      await writeFile(join(root, "rule.md"), "New manual edit");
+      return { text: JSON.stringify({ appends: [{ file: "rule.md", content: "From old snapshot" }] }) };
+    };
+    const fake = createFakePi({ cwd, initialConfig: config, onComplete, initialBranch: [
+      { id: "u", type: "message", message: { role: "user", content: "Remember our release rule" } },
+    ] });
+    await fake.emit("session_start", {});
+    await fake.commands.get("memory").handler("", fake.ctx);
+    assert.equal(await readFile(join(root, "rule.md"), "utf8"), "New manual edit");
+    assert.equal(fake.appendedEntries.at(-1)?.customType, "picode-memory-review");
+    assert.ok(!fake.appendedEntries.some(e => e.customType === "picode-memory-cursor"));
+    const restored = createFakePi({ cwd, initialConfig: config, initialBranch: fake.branch, onComplete });
+    await restored.emit("session_start", {});
+    for (let i = 0; i < 4; i++) await restored.emit("agent_end", {});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
   });
 });

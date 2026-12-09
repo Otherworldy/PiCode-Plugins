@@ -116,6 +116,9 @@ describe("picode-memory UI CSP & packaging", () => {
         "README.md",
         "extensions/memory.ts",
         "runner/index.mjs",
+        "runner/workspace-io.mjs",
+        "runner/preview-store.mjs",
+        "src/memory-plan.mjs",
         "src/memory-format.mjs",
         "src/memory-extraction.mjs",
         "src/legacy-config.mjs",
@@ -295,7 +298,7 @@ describe("picode-memory UI CSP & packaging", () => {
           if (msg.method === "loadConfig") data = window.__config;
           else if (msg.method === "listModels") data = { models: [{ providerId: "glm", modelId: "glm-4.5-air", name: "GLM 4.5 Air" }] };
           else if (msg.method === "importLegacyConfig") data = { imported: false, importedKeys: [] };
-          else if (msg.method === "listMemories") data = { items: window.__items };
+          else if (msg.method === "listMemories") data = { items: window.__items, complete: !window.__partial };
           else if (msg.method === "saveConfig") {
             Object.assign(window.__config.values, msg.params?.set || {});
             data = { ok: true };
@@ -313,15 +316,9 @@ describe("picode-memory UI CSP & packaging", () => {
               expiry: { expired: false, daysIdle: 0 },
             });
             data = { status: "ok", fileName: name };
-          } else if (msg.method === "consolidateApply") {
-            if (window.__consolidateConflictOnce) {
-              window.__consolidateConflictOnce = false;
-              data = { status: "conflict", conflicts: [{ path: ".pi/memory/old-note.md", reason: "sha256_mismatch" }] };
-            } else {
-              window.__items = window.__items.filter((i) => i.fileName !== "old-note.md");
-              data = { status: "ok", appliedCount: 1 };
-            }
-          }
+          } else if (msg.method === "consolidateDetail") {
+            data = { pages: 2, page: msg.params.page, before: msg.params.page ? "second page text" : "Old port", after: "" };
+          } else if (msg.method === "consolidateStatus") data = { status: "none" };
           p.postMessage({
             protocol: "picode-native-plugin-page",
             version: 1,
@@ -346,6 +343,21 @@ describe("picode-memory UI CSP & packaging", () => {
               job: { jobId: "job:1", pluginId: "picode-memory", method: msg.method, status: "running", updatedAt: 1 },
             },
           });
+          const itemPath = ".pi/memory/old-note.md";
+          let result = {
+            status: "preview", previewId: "draft-" + msg.requestId, skipped: [],
+            summary: { additions: 0, updates: 0, deletions: 0, archives: 1 },
+            changes: [{ kind: "archive", path: itemPath, fileName: "old-note.md", reason: "idle" }]
+          };
+          if (msg.method === "consolidateApply") {
+            if (window.__consolidateConflictOnce) {
+              window.__consolidateConflictOnce = false;
+              result = { status: "review", outcomes: [{ path: itemPath, state: "conflict" }] };
+            } else {
+              window.__items = window.__items.filter(i => i.fileName !== "old-note.md");
+              result = { status: "ok", appliedCount: 2 };
+            }
+          }
           setTimeout(() => {
             p.postMessage({
               protocol: "picode-native-plugin-page",
@@ -359,23 +371,7 @@ describe("picode-memory UI CSP & packaging", () => {
                 method: msg.method,
                 status: "completed",
                 updatedAt: 2,
-                data: {
-                  status: "preview",
-                  summary: { additions: 0, updates: 0, deletions: 1 },
-                  changes: [
-                    {
-                      kind: "delete",
-                      path: ".pi/memory/old-note.md",
-                      fileName: "old-note.md",
-                      reason: "idle",
-                      before: "Old port",
-                      after: "",
-                      op: { op: "delete", path: ".pi/memory/old-note.md", expectedSha256: "b".repeat(64) },
-                    },
-                  ],
-                  ops: [{ op: "delete", path: ".pi/memory/old-note.md", expectedSha256: "b".repeat(64) }],
-                  generatedAt: 2,
-                },
+                data: result,
               },
             });
           }, 30);
@@ -440,6 +436,10 @@ describe("picode-memory UI CSP & packaging", () => {
       // 3. Consolidate preview -> conflict -> re-preview -> confirm apply
       await frame.getByTestId("memory-consolidate-btn").click();
       await frame.getByTestId("memory-consolidate-preview").waitFor({ state: "visible" });
+      await frame.getByTestId("memory-consolidate-change-old-note.md").getByRole("button").click();
+      await frame.getByText("Old port", { exact: true }).waitFor();
+      await frame.getByRole("button", { name: "下一页" }).click();
+      await frame.getByText("second page text", { exact: true }).waitFor();
       await frame.getByTestId("memory-consolidate-confirm").click();
       await frame.getByTestId("memory-consolidate-conflict").waitFor({ state: "visible" });
 
@@ -447,8 +447,10 @@ describe("picode-memory UI CSP & packaging", () => {
       await frame.getByTestId("memory-consolidate-btn").click();
       await frame.getByTestId("memory-consolidate-confirm").waitFor({ state: "visible" });
       await frame.getByTestId("memory-consolidate-confirm").click();
-      await page.waitForTimeout(100);
-      assert.equal(await frame.getByTestId("memory-item-old-note.md").count(), 0);
+      await frame.getByTestId("memory-item-old-note.md").waitFor({ state: "detached" });
+      const confirms = await page.evaluate(() => window.__calls.filter(c => c.method === "consolidateApply"));
+      assert.equal(confirms.length, 2);
+      for (const c of confirms) assert.deepEqual(Object.keys(c.params), ["previewId"]);
 
       // 4. Create new memory note
       await frame.getByTestId("memory-new-btn").click();

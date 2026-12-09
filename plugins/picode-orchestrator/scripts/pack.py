@@ -18,8 +18,10 @@ ENTRIES = (
     "README.md",
     "extensions/orchestrator.mjs",
     "runner/model-menu.mjs",
+    "src/activity.mjs",
     "src/config.mjs",
     "src/workflow.mjs",
+    "src/verification.mjs",
 )
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 
@@ -79,7 +81,7 @@ def main() -> int:
     target = out_dir / f"picode-orchestrator-{version}.zip"
 
     digest = build(target)
-    Path(f"{target}.sha256").write_text(f"{digest}  {target.name}\n", encoding="utf-8")
+    Path(f"{target}.sha256").write_bytes(f"{digest}  {target.name}\n".encode("ascii"))
     catalogue = write_marketplace(out_dir, version, target.name, digest, base_url)
     print(f"zip: {target}")
     print(f"sha256: {digest}")

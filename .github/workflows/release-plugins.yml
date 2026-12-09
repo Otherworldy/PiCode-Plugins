@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -54,11 +56,21 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
+      - name: Setup pnpm for Acceptance Sheet and the Orchestrator host regression
+        if: steps.meta.outputs.plugin == 'picode-acceptance' || steps.meta.outputs.plugin == 'picode-orchestrator'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+
       - name: Test and deterministically pack plugin
         working-directory: plugins/${{ steps.meta.outputs.plugin }}
         run: |
           set -euo pipefail
-          if [ -f package-lock.json ]; then
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile
+            pnpm run build:ui
+            git diff --exit-code -- ui/
+          elif [ -f package-lock.json ]; then
             npm ci
           fi
           npm test
@@ -85,6 +97,31 @@ jobs:
             console.log(`Verified ${plugin}@${version} sha256=${actualSha}`);
           '
 
+      - name: Checkout reference PiCode host
+        if: steps.meta.outputs.plugin == 'picode-orchestrator'
+        uses: actions/checkout@v4
+        with:
+          repository: Otherworldy/PiCode
+          ref: cffc8bb01f118aef9b1487aa91f529c86d38f24e # v5.0.0-beta.4
+          path: .picode-test-host
+          persist-credentials: false
+
+      - name: Verify Orchestrator against the real host with offline providers
+        if: steps.meta.outputs.plugin == 'picode-orchestrator'
+        working-directory: .picode-test-host
+        timeout-minutes: 15
+        env:
+          PICODE_HOST_ROOT: ${{ github.workspace }}/.picode-test-host
+          PICODE_TEST_TMP: ${{ runner.temp }}
+          PICODE_TEST_PLUGIN_DIR: ${{ runner.temp }}/orchestrator-under-test
+          PLUGIN_ZIP: ${{ github.workspace }}/plugins/picode-orchestrator/dist/picode-orchestrator-${{ steps.meta.outputs.version }}.zip
+        run: |
+          set -euo pipefail
+          python3 -m zipfile -e "$PLUGIN_ZIP" "$PICODE_TEST_PLUGIN_DIR"
+          pnpm --filter '@picode/pi-host...' install --frozen-lockfile --ignore-scripts
+          pnpm --filter '@picode/contracts...' -r --if-present run build
+          pnpm --filter '@picode/pi-host' exec tsx "$GITHUB_WORKSPACE/plugins/picode-orchestrator/tests/host-offline.mjs"
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,6 +133,6 @@ jobs:
           ZIP="plugins/${PLUGIN}/dist/${PLUGIN}-${VERSION}.zip"
           SHA="${ZIP}.sha256"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "${PLUGIN} v${VERSION}" --notes "Official PiCode native plugin release for ${PLUGIN} v${VERSION}."
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "${PLUGIN} v${VERSION}" --notes "Official PiCode native plugin release for ${PLUGIN} v${VERSION}."
           fi
           gh release upload "$TAG" "$ZIP" "$SHA" --clobber

@@ -1,43 +1,39 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getPluginGui } from "@picode/plugin-sdk";
 import {
-  buildReconciledIndexText,
   formatIndexForPrompt,
   isMemoryFileName,
   isMemoryItemFileName,
   MEMORY_DEFAULT_EXPIRY_DAYS,
   MEMORY_DIR,
   MEMORY_INDEX_FILE,
-  MEMORY_INDEX_MAX_CHARS,
-  MEMORY_INDEX_MAX_LINES,
   MEMORY_MAX_INDEX_BYTES,
   MEMORY_MAX_ITEM_BYTES,
   normalizeMemoryItem,
-  resolveMemoryExpiry,
+  sha256Hex,
   splitModelIdentifier,
 } from "../src/memory-format.mjs";
 import {
-  buildExtractionPrompt,
+  buildExtractionRequest,
   buildManifestFromFiles,
-  EXTRACTION_MIN_INTERVAL_MS,
-  EXTRACTION_MIN_TURNS,
   extractTurnsFromSessionBranch,
   parseMemoryPatch,
   shouldRunExtraction,
 } from "../src/memory-extraction.mjs";
 
+import { buildMemoryPlan, matchesVersion, memorySnapshot, planOps } from "../src/memory-plan.mjs";
+
 const MEMORY_CAPSULE_SURFACE = "memory-capsule";
 const MEMORY_CURSOR_CUSTOM_TYPE = "picode-memory-cursor";
 const EXTRACTION_CHAIN_LIMIT = 3;
-const INDEX_READ_MAX_BYTES = 1024 * 1024;
+const MEMORY_REVIEW_ENTRY = "picode-memory-review";
 
 const MEMORY_USAGE_RULES = [
   "This is your persistent workspace memory. Each memory is one Markdown file holding one fact.",
   "Write memories with the Write tool directly into this directory; it already exists.",
-  "After writing a file, add one pointer line to `MEMORY.md`: `- [Title](file.md) — hook`.",
-  "`MEMORY.md` is an index only. Keep one line per memory and never put memory content there.",
+  "The plugin maintains MEMORY.md pointers. Do not edit the index or files in internal directories.",
   "Check existing files before adding a duplicate; update or delete memories that turn out to be wrong.",
   "Do not save what the repository already records (code structure, past fixes, git history, AGENTS.md).",
 ].join("\n");
@@ -58,181 +54,80 @@ async function assertMemoryRootTrusted(memoryRoot: string): Promise<void> {
   }
 }
 
-async function atomicWriteUtf8(filePath: string, content: string): Promise<void> {
-  const parent = dirname(filePath);
-  await mkdir(parent, { recursive: true });
-  const tempPath = join(parent, `.tmp-${process.pid}-${randomUUID()}`);
+async function atomicWriteUtf8(filePath: string, content: string, createOnly = false): Promise<void> {
+  const tempPath = join(dirname(filePath), ".tmp-" + randomUUID());
   try {
-    await writeFile(tempPath, content, "utf8");
-    await rename(tempPath, filePath);
-  } catch (error) {
+    await writeFile(tempPath, content, { encoding: "utf8", flag: "wx" });
+    if (createOnly) await link(tempPath, filePath);
+    else await rename(tempPath, filePath);
+  } finally {
     await rm(tempPath, { force: true }).catch(() => undefined);
-    throw error;
   }
 }
 
-async function readTrustedIndex(memoryRoot: string): Promise<string | null> {
-  try {
-    await assertMemoryRootTrusted(memoryRoot);
-    const indexPath = join(memoryRoot, MEMORY_INDEX_FILE);
-    const st = await lstat(indexPath);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > INDEX_READ_MAX_BYTES) return null;
-    return await readFile(indexPath, "utf8");
-  } catch {
-    return null;
-  }
+async function readVersion(path: string, maxBytes = MEMORY_MAX_ITEM_BYTES) {
+  const st = await lstat(path).catch((err) => {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  });
+  if (!st) return null;
+  if (!st.isFile() || st.isSymbolicLink() || st.size > maxBytes) throw new Error("Unreadable memory file: " + path);
+  const raw = await readFile(path);
+  const content = new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(raw);
+  if (raw.length > maxBytes || raw.includes(0)) throw new Error("Invalid memory file: " + path);
+  return { content, bytes: raw.length, mtimeMs: st.mtimeMs, sha256: sha256Hex(content) };
 }
 
-async function readTrustedMemoryItems(
-  memoryRoot: string,
-): Promise<Array<{ fileName: string; path: string; content: string; bytes: number; mtimeMs: number }>> {
-  let entries;
-  try {
-    await assertMemoryRootTrusted(memoryRoot);
-    entries = await readdir(memoryRoot, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const items = [];
+async function diskSnapshot(root: string) {
+  await assertMemoryRootTrusted(root); // failure is not an empty directory
+  const entries = await readdir(root, { withFileTypes: true });
+  const files = [], skipped = [], missing = [];
   for (const entry of entries) {
-    if (!entry.isFile() || entry.isSymbolicLink() || !isMemoryItemFileName(entry.name)) continue;
-    const full = join(memoryRoot, entry.name);
-    const st = await lstat(full).catch(() => null);
-    if (!st || !st.isFile() || st.isSymbolicLink() || st.size > MEMORY_MAX_ITEM_BYTES) continue;
-    const content = await readFile(full, "utf8").catch(() => null);
-    if (content === null) continue;
-    items.push({
-      fileName: entry.name,
-      path: `${MEMORY_DIR}/${entry.name}`,
-      content,
-      bytes: st.size,
-      mtimeMs: st.mtimeMs,
-    });
+    const name = entry.name;
+    if (!isMemoryFileName(name)) continue;
+    const path = MEMORY_DIR + "/" + name;
+    try {
+      const f = await readVersion(join(root, name), name === MEMORY_INDEX_FILE ? MEMORY_MAX_INDEX_BYTES : MEMORY_MAX_ITEM_BYTES);
+      if (f) files.push({ ...f, path });
+      else missing.push(path);
+    } catch { skipped.push({ path, reason: "unreadable" }); }
   }
-  return items;
+  return memorySnapshot({ files, skipped, missing });
 }
 
-async function reconcileIndexOnDisk(memoryRoot: string): Promise<string | null> {
-  const indexPath = join(memoryRoot, MEMORY_INDEX_FILE);
-  const existing = await lstat(indexPath).catch(() => null);
-  if (existing && (!existing.isFile() || existing.isSymbolicLink())) return null;
-  const currentIndex = existing ? await readFile(indexPath, "utf8").catch(() => null) : null;
-  const items = await readTrustedMemoryItems(memoryRoot);
-  const res = buildReconciledIndexText({ currentIndex, items });
-  if (res.indexText === null) return null;
-  if (res.changed) await atomicWriteUtf8(indexPath, res.indexText);
-  return res.indexText;
+// Called under the workspace lock, using the snapshot taken BEFORE model completion.
+async function commitOnDisk(root: string, plan: ReturnType<typeof buildMemoryPlan>) {
+  const ops = planOps(plan);
+  await assertMemoryRootTrusted(root);
+  if (ops.some(op => op.path.startsWith(MEMORY_DIR + "/.expired/"))) {
+    const dir = join(root, ".expired");
+    await mkdir(dir, { recursive: true });
+    await assertMemoryRootTrusted(dir);
+  }
+  const diskPath = (p: string) => join(root, p.slice(MEMORY_DIR.length + 1));
+  const existingArchives = new Set<string>();
+  for (const op of ops) {
+    const current = await readVersion(diskPath(op.path));
+    if (op.path.startsWith(MEMORY_DIR + "/.expired/") && current?.sha256 === sha256Hex(op.content)) {
+      existingArchives.add(op.path);
+    } else if (!matchesVersion(op, current?.sha256 ?? null)) {
+      throw Object.assign(new Error("Changed during extraction: " + op.path), { code: "conflict" });
+    }
+  }
+  for (const op of ops) {
+    if (existingArchives.has(op.path)) continue;
+    if (op.op === "write") await atomicWriteUtf8(diskPath(op.path), op.content, op.expectedMissing === true);
+    else await rm(diskPath(op.path));
+  }
+  return plan.changes.length;
 }
 
-function isIndexOverBudget(content: string): boolean {
-  const trimmed = content.trim();
-  if (!trimmed) return false;
-  return trimmed.split("\n").length > MEMORY_INDEX_MAX_LINES || trimmed.length > MEMORY_INDEX_MAX_CHARS;
+async function reconcileIndexOnDisk(root: string) {
+  const snapshot = await diskSnapshot(root);
+  if (!snapshot.complete) return;
+  const plan = buildMemoryPlan({ snapshot });
+  await commitOnDisk(root, plan);
 }
-
-async function applyExtractionPatchOnDisk(
-  memoryRoot: string,
-  patch: ReturnType<typeof parseMemoryPatch>,
-  options: { expectedIndex?: string | null; truncatedFiles?: readonly string[] } = {},
-): Promise<{ applied: number; skipped: string[] }> {
-  if (!patch) return { applied: 0, skipped: [] };
-  await mkdir(memoryRoot, { recursive: true });
-  await assertMemoryRootTrusted(memoryRoot);
-  const skipped: string[] = [];
-  let applied = 0;
-  const truncated = new Set(options.truncatedFiles ?? []);
-
-  for (const w of patch.writes) {
-    if (truncated.has(w.file)) {
-      skipped.push(`write:${w.file}`);
-      continue;
-    }
-    const normalized = normalizeMemoryItem(w.content, { fileName: w.file });
-    await atomicWriteUtf8(join(memoryRoot, w.file), normalized.content);
-    applied += 1;
-  }
-
-  for (const a of patch.appends) {
-    const filePath = join(memoryRoot, a.file);
-    const st = await lstat(filePath).catch(() => null);
-    if (st && (st.isSymbolicLink() || !st.isFile())) {
-      skipped.push(`append:${a.file}`);
-      continue;
-    }
-    const existing = st ? await readFile(filePath, "utf8").catch(() => "") : "";
-    const sepChar = existing && !existing.endsWith("\n") ? "\n" : "";
-    const next = `${existing}${sepChar}${a.content}`;
-    if (Buffer.byteLength(next, "utf8") > MEMORY_MAX_ITEM_BYTES) {
-      skipped.push(`append:${a.file}`);
-      continue;
-    }
-    await atomicWriteUtf8(filePath, next);
-    applied += 1;
-  }
-
-  for (const d of patch.deletes) {
-    const filePath = join(memoryRoot, d);
-    const st = await lstat(filePath).catch(() => null);
-    if (st && st.isFile() && !st.isSymbolicLink()) {
-      await rm(filePath, { force: true });
-      applied += 1;
-    }
-  }
-
-  const proposedIndex =
-    patch.index !== undefined &&
-    !isIndexOverBudget(patch.index) &&
-    Buffer.byteLength(patch.index, "utf8") <= MEMORY_MAX_INDEX_BYTES
-      ? patch.index
-      : undefined;
-
-  if (proposedIndex !== undefined) {
-    if (options.expectedIndex !== undefined) {
-      const current = await readTrustedIndex(memoryRoot);
-      if (current !== options.expectedIndex) {
-        await reconcileIndexOnDisk(memoryRoot);
-        return { applied, skipped };
-      }
-    }
-    await atomicWriteUtf8(join(memoryRoot, MEMORY_INDEX_FILE), proposedIndex);
-    applied += 1;
-  }
-
-  await reconcileIndexOnDisk(memoryRoot);
-  return { applied, skipped };
-}
-
-async function pruneExpiredOnDisk(
-  memoryRoot: string,
-  expiryDays: number,
-  now = Date.now(),
-): Promise<string[]> {
-  const items = await readTrustedMemoryItems(memoryRoot);
-  if (items.length === 0) return [];
-  const removed: string[] = [];
-  for (const item of items) {
-    const verdict = resolveMemoryExpiry({
-      content: item.content,
-      mtimeMs: item.mtimeMs,
-      now,
-      expiryDays,
-    });
-    if (!verdict.expired) continue;
-    const expiredDir = join(memoryRoot, ".expired");
-    await mkdir(expiredDir, { recursive: true });
-    let dest = join(expiredDir, item.fileName);
-    const exists = await lstat(dest).then(
-      () => true,
-      () => false,
-    );
-    if (exists) dest = join(expiredDir, `${item.fileName.slice(0, -3)}-${now}.md`);
-    await rename(join(memoryRoot, item.fileName), dest).catch(() => undefined);
-    removed.push(item.fileName);
-  }
-  if (removed.length > 0) await reconcileIndexOnDisk(memoryRoot);
-  return removed;
-}
-
 function buildMemorySection(memoryRoot: string, indexContent: string | null): string {
   const formatted = indexContent ? formatIndexForPrompt(indexContent) : "";
   return [
@@ -244,13 +139,14 @@ function buildMemorySection(memoryRoot: string, indexContent: string | null): st
   ].join("\n\n");
 }
 
-function readRestoredCursor(branch: unknown[]): string | undefined {
+function readRestoredCursor(branch: unknown[]): { lastEntryId: string; offset?: number } | undefined {
   for (let i = branch.length - 1; i >= 0; i -= 1) {
     const entry = branch[i] as Record<string, unknown> | undefined;
     if (entry?.type === "custom" && entry.customType === MEMORY_CURSOR_CUSTOM_TYPE) {
       const data = entry.data as Record<string, unknown> | undefined;
       if (typeof data?.lastEntryId === "string" && data.lastEntryId) {
-        return data.lastEntryId;
+        const offset = data.offset;
+        return { lastEntryId: data.lastEntryId, ...(typeof offset === "number" && Number.isSafeInteger(offset) && offset > 0 ? { offset } : {}) };
       }
     }
   }
@@ -265,12 +161,13 @@ export default function registerMemoryExtension(pi: {
   const gui = getPluginGui(pi);
   if (!gui) return;
 
-  let cursorEntryId: string | undefined;
+  let cursor: ReturnType<typeof readRestoredCursor>;
+  let sessionGeneration = 0;
   let turnsSinceExtraction = 0;
   let lastExtractionAt = 0;
   let extracting = false;
   let extractionChain = 0;
-  let latestCtx: any = null;
+  let reviewRequired = false;
   let badge = "";
   let badgeTone: "neutral" | "info" | "success" = "neutral";
   let summaryText: unknown = "";
@@ -288,17 +185,17 @@ export default function registerMemoryExtension(pi: {
 
   async function runExtraction(ctx: any, { force = false }: { force?: boolean } = {}) {
     if (!ctx?.cwd || extracting) return { ok: false, applied: 0 };
+    const generation = sessionGeneration;
     const cfg = await gui.readConfig().catch(() => null);
-    if (cfg?.values?.enabled !== true) return { ok: false, applied: 0 };
+    if (generation !== sessionGeneration || extracting || (!force && reviewRequired) || cfg?.values?.enabled !== true) return { ok: false, applied: 0 };
     if (!force && cfg?.values?.autoExtract === false) return { ok: false, applied: 0 };
 
     const branch = ctx.sessionManager?.getBranch?.() ?? [];
-    if (cursorEntryId === undefined) {
-      cursorEntryId = readRestoredCursor(branch);
-    }
+    cursor ??= readRestoredCursor(branch);
 
     const extracted = extractTurnsFromSessionBranch(branch, {
-      afterEntryId: cursorEntryId,
+      afterEntryId: cursor?.lastEntryId,
+      afterOffset: cursor?.offset,
       workspacePath: ctx.cwd,
     });
     if (!extracted.transcript.trim()) return { ok: true, applied: 0 };
@@ -342,63 +239,53 @@ export default function registerMemoryExtension(pi: {
     let totalApplied = 0;
 
     try {
-      await gui.withWorkspaceFileLock(async () => {
+      const snapshot = await gui.withWorkspaceFileLock(async () => {
         await mkdir(memoryRoot, { recursive: true });
-        await reconcileIndexOnDisk(memoryRoot).catch(() => null);
+        return diskSnapshot(memoryRoot);
       });
-      const [index, items] = await Promise.all([
-        readTrustedIndex(memoryRoot),
-        readTrustedMemoryItems(memoryRoot),
-      ]);
-      const manifest = buildManifestFromFiles(items);
-      const prompt = buildExtractionPrompt({
-        transcript: extracted.transcript,
-        index,
-        manifest,
+      if (!snapshot.complete) throw new Error("Incomplete memory snapshot");
+      const { request, visibility } = buildExtractionRequest({
+        providerId, modelId, transcript: extracted.transcript, index: snapshot.index?.content ?? null,
+        manifest: buildManifestFromFiles(snapshot.items),
       });
-
-      const response = await gui.completeModel({
-        providerId,
-        modelId,
-        system: "You maintain persistent workspace memory. Return only the requested JSON.",
-        prompt,
-      });
+      const response = await gui.completeModel(request);
+      const live = await gui.readConfig().catch(() => null);
+      if (generation !== sessionGeneration || live?.values?.enabled !== true || (!force && live.values.autoExtract === false)) return { ok: false, applied: 0 };
       const patch = parseMemoryPatch(response.text);
-      if (!patch) return { ok: false, applied: 0 };
-
-      let patchResult = { applied: 0, skipped: [] as string[] };
-      await gui.withWorkspaceFileLock(async () => {
-        patchResult = await applyExtractionPatchOnDisk(memoryRoot, patch, {
-          expectedIndex: index,
-          truncatedFiles: manifest.filter((m) => m.truncated).map((m) => m.name),
-        });
-        const expiryDays =
-          typeof cfg.values.expiryDays === "number" && Number.isFinite(cfg.values.expiryDays)
-            ? Math.max(0, Math.floor(cfg.values.expiryDays))
-            : MEMORY_DEFAULT_EXPIRY_DAYS;
-        await pruneExpiredOnDisk(memoryRoot, expiryDays);
+      if (!patch) throw new Error("Invalid extraction output");
+      const plan = buildMemoryPlan({
+        snapshot, patch, visibility, automatic: true, archiveExpired: true,
+        expiryDays: live.values.expiryDays ?? MEMORY_DEFAULT_EXPIRY_DAYS,
       });
-
-      totalApplied = patchResult.applied;
-      if (patchResult.applied > 0 || patchResult.skipped.length === 0) {
-        if (extracted.coveredUntilEntryId && extracted.coveredUntilEntryId !== cursorEntryId) {
-          cursorEntryId = extracted.coveredUntilEntryId;
-          pi.appendEntry(MEMORY_CURSOR_CUSTOM_TYPE, { lastEntryId: cursorEntryId });
-          if (extracted.truncated && extractionChain < EXTRACTION_CHAIN_LIMIT) {
-            continueChain = true;
-          }
-        }
+      if (plan.skipped.length) throw new Error("Model proposed changes outside its input");
+      if (plan.changes.length) {
+        // If the process dies between a write and the cursor commit, the next
+        // session must not replay an append from this transcript automatically.
+        reviewRequired = true;
+        pi.appendEntry(MEMORY_REVIEW_ENTRY, { through: extracted.coveredUntilEntryId });
+        totalApplied = await gui.withWorkspaceFileLock(() => {
+          if (generation !== sessionGeneration) throw new Error("Session closed");
+          return commitOnDisk(memoryRoot, plan);
+        });
+      }
+      if (generation !== sessionGeneration) return { ok: false, applied: 0 };
+      if (extracted.coveredUntilEntryId) {
+        const next = { lastEntryId: extracted.coveredUntilEntryId, ...(extracted.nextOffset ? { offset: extracted.nextOffset } : {}) };
+        pi.appendEntry(MEMORY_CURSOR_CUSTOM_TYPE, next);
+        cursor = next;
+        reviewRequired = false;
+        continueChain = extracted.truncated && extractionChain < EXTRACTION_CHAIN_LIMIT;
       }
 
-      if (patchResult.applied > 0) {
-        badge = `+${patchResult.applied}`;
+      if (totalApplied > 0) {
+        badge = `+${totalApplied}`;
         badgeTone = "success";
         summaryText = {
           $i18n: {
             "en-US": "Updated {count} memory changes",
             "zh-CN": "已更新 {count} 项记忆变更",
           },
-          params: { count: patchResult.applied },
+          params: { count: totalApplied },
         };
         gui.invalidateWorkspace();
       } else {
@@ -412,11 +299,15 @@ export default function registerMemoryExtension(pi: {
         };
       }
       return { ok: true, applied: totalApplied };
-    } catch {
+    } catch (error) {
+      badge = "";
+      badgeTone = "neutral";
+      const conflict = (error as { code?: string })?.code === "conflict";
+      if (reviewRequired) gui.invalidateWorkspace();
       summaryText = {
         $i18n: {
-          "en-US": "Memory extraction skipped",
-          "zh-CN": "记忆抽取未完成",
+          "en-US": conflict ? "Memory changed; review it before retrying /memory." : reviewRequired ? "Write result uncertain. Review files before retrying /memory." : "Memory extraction not completed.",
+          "zh-CN": conflict ? "记忆发生冲突，请检查后再运行 /memory。" : reviewRequired ? "写入结果待核对，请检查后再运行 /memory。" : "记忆抽取未完成。",
         },
       };
       return { ok: false, applied: 0 };
@@ -433,15 +324,16 @@ export default function registerMemoryExtension(pi: {
   }
 
   pi.on("session_start", (_event, ctx) => {
-    latestCtx = ctx;
-    cursorEntryId = readRestoredCursor(ctx?.sessionManager?.getBranch?.() ?? []);
+    const branch = ctx?.sessionManager?.getBranch?.() ?? [];
+    sessionGeneration++;
+    cursor = readRestoredCursor(branch);
+    reviewRequired = branch.findLast((e: any) => e.type === "custom" && [MEMORY_REVIEW_ENTRY, MEMORY_CURSOR_CUSTOM_TYPE].includes(e.customType))?.customType === MEMORY_REVIEW_ENTRY;
     turnsSinceExtraction = 0;
     lastExtractionAt = Date.now();
     publishCapsule();
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
-    latestCtx = ctx;
     const sections = event.systemPromptOptions?.sections;
     if (!sections) return;
     const cfg = await gui.readConfig().catch(() => null);
@@ -453,12 +345,12 @@ export default function registerMemoryExtension(pi: {
     await gui.withWorkspaceFileLock(async () => {
       await mkdir(memoryRoot, { recursive: true });
     }).catch(() => undefined);
-    const indexContent = await readTrustedIndex(memoryRoot);
+    const indexContent = await assertMemoryRootTrusted(memoryRoot)
+      .then(() => readVersion(join(memoryRoot, MEMORY_INDEX_FILE), MEMORY_MAX_INDEX_BYTES)).then(f => f?.content ?? null).catch(() => null);
     sections.workspace_memory = buildMemorySection(memoryRoot, indexContent);
   });
 
   pi.on("tool_result", (event, ctx) => {
-    latestCtx = ctx;
     if (event.isError || !ctx?.cwd) return;
     const tool = typeof event.toolName === "string" ? event.toolName.toLowerCase() : "";
     if (tool !== "write" && tool !== "edit") return;
@@ -473,7 +365,7 @@ export default function registerMemoryExtension(pi: {
     const fileName = basename(absTarget);
     if (!isMemoryFileName(fileName)) return;
 
-    void gui
+    return gui
       .readConfig()
       .then(async (cfg) => {
         if (cfg?.values?.enabled !== true) return;
@@ -481,9 +373,9 @@ export default function registerMemoryExtension(pi: {
         await gui.withWorkspaceFileLock(async () => {
           await assertMemoryRootTrusted(memoryRoot);
           if (isMemoryItemFileName(fileName)) {
-            const st = await lstat(absTarget).catch(() => null);
-            if (st && st.isFile() && !st.isSymbolicLink()) {
-              const raw = await readFile(absTarget, "utf8");
+            const file = await readVersion(absTarget);
+            if (file) {
+              const raw = file.content;
               const normalized = normalizeMemoryItem(raw, { fileName });
               if (normalized.changed) {
                 await atomicWriteUtf8(absTarget, normalized.content);
@@ -506,13 +398,12 @@ export default function registerMemoryExtension(pi: {
   });
 
   pi.on("agent_end", (_event, ctx) => {
-    latestCtx = ctx;
     turnsSinceExtraction += 1;
     void runExtraction(ctx, { force: false });
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    latestCtx = ctx;
+    sessionGeneration++;
     if (!ctx?.cwd) return;
     const cfg = await gui.readConfig().catch(() => null);
     if (cfg?.values?.enabled !== true) return;
@@ -522,22 +413,22 @@ export default function registerMemoryExtension(pi: {
         ? Math.max(0, Math.floor(cfg.values.expiryDays))
         : MEMORY_DEFAULT_EXPIRY_DAYS;
     await gui.withWorkspaceFileLock(async () => {
-      const removed = await pruneExpiredOnDisk(memoryRoot, expiryDays).catch(() => []);
-      if (removed.length > 0) gui.invalidateWorkspace();
+      const snapshot = await diskSnapshot(memoryRoot);
+      const plan = buildMemoryPlan({ snapshot, expiryDays, archiveExpired: true });
+      if (await commitOnDisk(memoryRoot, plan)) gui.invalidateWorkspace();
     }).catch(() => undefined);
   });
 
   pi.registerCommand?.("memory", {
     description: "Extract durable facts from the current session into workspace memory",
     handler: async (_args, ctx) => {
-      latestCtx = ctx;
       const res = await runExtraction(ctx, { force: true });
       if (ctx?.ui?.notify) {
         ctx.ui.notify(
-          res.applied > 0
+          !res.ok ? "Extraction not completed. Review the project memory before retrying." : res.applied > 0
             ? `Extracted ${res.applied} memory update(s).`
             : "No new durable memories extracted from recent turns.",
-          "info",
+          res.ok ? "info" : "warning",
         );
       }
     },

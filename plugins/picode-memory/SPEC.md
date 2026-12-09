@@ -1,17 +1,22 @@
 # picode-memory 规范
 
-## 定位与职责边界
+## 范围与入口
 
-`picode-memory` 是 PiCode 的独立可选原生插件，负责项目级持久化记忆（`<workspace>/.pi/memory/`），不依赖 MCP，也不需要 PiCode 宿主硬编码任何记忆逻辑。
+独立的 PiCode 本机工作区插件，不依赖 MCP。工作区 Runner 通过宿主受限能力服务无会话侧栏；会话 Pi 扩展使用同一工作区文件锁。配置采用 `userConfig` 的全局默认和项目覆盖（enabled 默认 false、autoExtract 默认 true、extractModel 默认空、expiryDays 默认 90）。首次打开侧栏时按原有哨兵规则导入旧的 `.pi/picode.json` / `.pi/zcode.json` 配置，不迁移旧全局目录。
 
-- **唯一文件存储**：`<workspace>/.pi/memory/`，`MEMORY.md` 为索引，`*.md` 为单条事实记忆（8 字段 frontmatter：`name`、`description`、`category`、`type`、`source`、`confirmed`、`lastConfirmed`、`expires`）。
-- **配置分层与兼容迁移**：
-  - 使用 PiCode 插件分层配置 `userConfig`（`enabled` 默认 `false`、`autoExtract` 默认 `true`、`extractModel` 默认空、`expiryDays` 默认 `90`）；
-  - User 层可修改全局默认开关，Workspace 层可逐项目覆盖或重置；
-  - 首次读取无工作区覆盖且无哨兵键 `legacyConfigImportedAt` 的项目时，通过受限 `workspace.files.read` 单次读取 `.pi/picode.json`（及 `.pi/zcode.json`）`features.memory*` 并写入 Workspace 层，同时写入不可逆私有哨兵键防复活；
-  - 不保留旧全局历史目录惰性迁移。
-- **双模式后端协作**：
-  - **工作区 Runner（`runner/index.mjs`）**：无活跃会话时通过受限宿主原语（`workspace.files.read`/`write` 限 `.pi/memory`、`plugin.config.read/write`、`plugin.settings.read/write`、`app.models.read`、`app.models.complete`）服务记忆 CRUD、配置读写与异步 `consolidatePreview` → 显式确认 `consolidateApply`（带 `expectedSha256` / `expectedMissing` 并发校验）。
-  - **宿主 `hostWrite` 载荷上限**：宿主对单次 `hostWrite` 输入限 64 KiB（超出直接回 `denied`），且单次动作最多 8 次写。因此整理请求按 UTF-8 字节预算（`HOST_REQUEST_BUDGET_BYTES`）裁剪：清单按字节封顶、索引超限按行截断；未完整展示的文件（预览截断 / 预算裁剪 / 清单封顶丢弃）一律计入 truncated，阻止模型对未见内容的 `writes`（`deletes` 仍由预览人工确认）。`consolidateApply` 按预算把 ops 分批写；runner 对超限载荷先抛 `payload_too_large`，避免与“缺少授权”混淆。
-  - **会话 Pi 扩展（`extensions/memory.ts`）**：`before_agent_start` 注入 `sections.workspace_memory`（超 200 行/25000 字符截断附 WARNING）；`tool_result` 拦截 `write`/`edit` 并在 `gui.withWorkspaceFileLock` 下即时归一与对账；`agent_end` 按 3 轮 / 10 分钟门禁通过 `gui.completeModel` 静默抽取，并将游标经 `pi.appendEntry("picode-memory-cursor", ...)` 持久化到会话树；支持 `/memory` 立即抽取；`session_shutdown` 清理过期条目；写入后调用 `gui.invalidateWorkspace()` 刷新双端面板。
-- **远端工作区边界**：远端 SSH 工作区不支持本地项目记忆，面板展示清晰提示并禁用写操作。
+## 文件和读写规则
+
+- 一条记忆一个 Markdown 文件。既有 frontmatter 字段保持兼容：name、description、category、type、source、confirmed、lastConfirmed、expires。索引文件名保留。只有形如 `- [标题](note.md) — 摘要` 的标准指针由插件管理；模型返回的索引不作为写入依据。
+- Runner 先列目录，再按路径和响应预算分批读正文。截断、遗漏或不可读不代表不存在：侧栏标明不完整并禁用全局整理；单条编辑只读目标与索引，只维护自己的指针。新建需要 `expectedMissing`，修改、删除需要用户打开文件时的 SHA-256。
+- 两端通过 `src/memory-plan.mjs` 生成基于原快照的变更。只有完整出现在**最终模型请求**中的现有文件可替换或删除；部分可见只允许基于原版本追加，未展示的现有条目不可改动。合并输出被拒绝时不删除潜在来源。模型不能把新记忆标成已确认；后台抽取不改动已确认事实。
+- `expires` 到期优先；闲置规则只作用于未确认项。两端都将原内容归档至 `.pi/memory/.expired/<内容 SHA-256>-<原文件名>`。相同存档可复用，不同内容视为冲突；目标保全后才移除源。
+- 会话在 `before_agent_start` 注入索引（200 行 / 25,000 字符展示上限），在 `tool_result` 对已发生的 Write/Edit 归一和对账。后台抽取在满 3 轮或间隔 10 分钟时触发；锁内读快照，锁外调用模型，重新加锁按原版本提交。写前持久化待核对标记，成功后持久化会话游标；长轮次可从字符偏移续读。冲突或写入结果不明时不推进游标、不自动重试；人工核对后可用 `/memory` 重新发起。宿主锁不能约束独立的外部编辑器。
+
+## 侧栏整理协议
+
+1. **预览**：`consolidatePreview` 为带手势的 job。读取完整快照、裁剪模型输入、生成不可变计划，预检写入配额。把仅含变更与版本的草稿编码并分块写到 `.pi/memory/.pending/`；不保存抽取对话。最后发布绑定插件和工作区的私有收据（ID、版本、摘要、块数、过期时间）。没有匹配收据或摘要校验失败的草稿不能应用。
+2. **审阅**：页面只接收摘要、路径和跳过项；`consolidateDetail(previewId,index,page)` 通过只读通道分页取前后文本，`consolidateStatus` 可在 Runner 重启后找回计划。有效期 30 分钟，放弃或后续惰性清理不会改动业务文件。
+3. **应用**：`consolidateApply` 为带手势的 job，只接受 `{previewId}`，不接受页面回传的文件操作。先以带前置条件的状态文件竞争执行权、消费私有收据，核对所有涉及路径，再依序提交：合并写入优先、归档副本与对应移除同批、索引最后。每个动作最多 16 次宿主读、8 次写；每批最多 64 项，序列化输入留在 64 KiB 以下。不能拆开的过大单项或超出总配额的计划在发布前拒绝。
+4. **恢复**：不能把多批写当作一个事务，甚至单批 I/O 失败也不能推断为零改动。出现冲突、中断、取消或回执丢失时，按当前磁盘哈希与前后版本核对；不覆盖后来的人工编辑，也不自动重放旧计划。重复确认已消费计划只核对，不写入。`consolidateDiscard` 需手势，不允许抛弃仍在执行的计划。
+
+工作区文件能力仍限原有路径；预览新增暂存所需的受限文件写和工作区私有设置读写，详情和状态不需要写权限。远端 SSH 工作区不提供本机记忆。

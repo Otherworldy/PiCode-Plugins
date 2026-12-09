@@ -1,14 +1,7 @@
 #!/usr/bin/env node
 /**
- * picode-ask-me — ask v2 native Host API runtime.
- *
- * The PiCode host spawns this process once per tool invocation and talks to it over
- * private newline-delimited JSON on stdin/stdout. One invocation is:
- *
- *   in  {"type":"invoke","version":1,"args":{"questions":[...]}}
- *   out {"type":"ask","questions":[...]}
- *   in  {"type":"answer","result":{"cancelled":true}|{"answers":...}}
- *   out {"type":"result","text":"..."} | {"type":"error","message":"..."}
+ * Shared JSONL lifecycle: invoke → ask (legacy) or interaction (rich) → answer → result/error.
+ * Running this entry directly serves the text-only tool; rich.mjs supplies the rich protocol.
  *
  * The host may add fields to the invoke frame (today `sessionId` / `workspaceDir` from its trusted
  * session context); unknown top-level fields are ignored on purpose — identity always comes from
@@ -29,14 +22,25 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const textProtocol = {
+  prepare(args) {
+    const result = normalizeQuestions(args);
+    return result.ok ? { ok: true, frame: { type: "ask", questions: result.questions } } : result;
+  },
+  answer(frame, response) {
+    return { type: "result", text: formatAskResult(parseAskResponse(response, frame.questions)) };
+  },
+};
+
 export function createNativeRuntime(options = {}) {
+  const protocol = options.protocol ?? textProtocol;
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
   const log = options.log ?? ((message) => process.stderr.write(`[picode-ask-me] ${message}\n`));
 
   let finished = false;
   let stopped = false;
-  /** Questions of the one invocation currently waiting for an `answer`. */
+  /** The one published request, retained to validate its answer. */
   let pending = undefined;
 
   const reader = createInterface({ input, terminal: false });
@@ -95,15 +99,15 @@ export function createNativeRuntime(options = {}) {
       );
       return;
     }
-    const normalized = normalizeQuestions(message.args);
+    const normalized = protocol.prepare(message.args);
     if (!normalized.ok) {
       // 参数错误不打扰用户：模型能自己改，不必弹一张错问卷。
       fail(normalized.message);
       return;
     }
-    pending = normalized.questions;
+    pending = normalized.frame;
     // 先登记 pending 再写：写入失败时不再等待一个不会到的答复。
-    if (!send({ type: "ask", questions: pending })) pending = undefined;
+    if (!send(pending)) pending = undefined;
   }
 
   function handleAnswer(message) {
@@ -118,9 +122,9 @@ export function createNativeRuntime(options = {}) {
       fail("Error: answer frame carries no result");
       return;
     }
-    const questions = pending;
+    const frame = pending;
     pending = undefined;
-    finish({ type: "result", text: formatAskResult(parseAskResponse(message.result, questions)) });
+    finish(protocol.answer(frame, message.result));
   }
 
   function handleMessage(message) {

@@ -11,9 +11,9 @@ import {
   splitModelIdentifier,
 } from "../src/memory-format.mjs";
 import {
-  buildConsolidationPreview,
   buildConsolidationRequest,
   buildExtractionPrompt,
+  buildExtractionRequest,
   buildManifestFromFiles,
   chunkApplyWriteOps,
   extractTurnsFromSessionBranch,
@@ -21,6 +21,7 @@ import {
   HOST_WRITE_INPUT_MAX_BYTES,
   parseMemoryPatch,
 } from "../src/memory-extraction.mjs";
+import { buildMemoryPlan, memorySnapshot, modelVisibility, planOps } from "../src/memory-plan.mjs";
 import {
   LEGACY_CONFIG_SENTINEL_KEY,
   planLegacyConfigImport,
@@ -134,17 +135,18 @@ describe("picode-memory domain format, index, expiry, extraction, consolidation 
     const index = "- [Stale](stale.md)\n- [Rule A](rule-a.md)\n- [Rule B](rule-b.md)\n";
     const now = Date.UTC(2026, 10, 26);
 
-    const preview = buildConsolidationPreview({
-      currentIndex: index,
-      currentIndexSha256: sha256Hex(index),
-      currentFiles: [
+    const preview = buildMemoryPlan({
+      archiveExpired: true,
+      visibility: modelVisibility([{ name: "rule-a.md" }, { name: "rule-b.md" }]),
+      snapshot: memorySnapshot({ files: [
+        { path: ".pi/memory/MEMORY.md", content: index },
         { path: ".pi/memory/stale.md", content: stale, mtimeMs: Date.UTC(2025, 0, 1) },
         { path: ".pi/memory/rule-a.md", content: dupA, mtimeMs: now },
         { path: ".pi/memory/rule-b.md", content: dupB, mtimeMs: now },
-      ],
+      ] }),
       expiryDays: 90,
       now,
-      modelPatch: {
+      patch: {
         writes: [{ file: "rule-a.md", content: "---\nname: Rule A\ndescription: Use pnpm v10\n---\nUse pnpm v10\n" }],
         appends: [],
         deletes: ["rule-b.md"],
@@ -152,14 +154,15 @@ describe("picode-memory domain format, index, expiry, extraction, consolidation 
       today: "2026-11-26",
     });
 
-    assert.deepEqual(preview.summary, { additions: 0, updates: 2, deletions: 2 });
+    assert.deepEqual(preview.changes.map(c => c.kind), ["archive", "update", "delete", "update"]);
+    assert.equal(planOps(preview).at(-1).path, ".pi/memory/MEMORY.md");
     const deleteStale = preview.changes.find((c) => c.fileName === "stale.md");
-    assert.equal(deleteStale?.kind, "delete");
+    assert.equal(deleteStale?.kind, "archive");
     assert.equal(deleteStale?.reason, "idle");
-    assert.equal(deleteStale?.op.expectedSha256, sha256Hex(stale));
+    assert.equal(deleteStale?.expectedSha256, sha256Hex(stale));
     const idxUpdate = preview.changes.find((c) => c.fileName === "MEMORY.md");
     assert.equal(idxUpdate?.kind, "update");
-    assert.equal(idxUpdate?.op.expectedSha256, sha256Hex(index));
+    assert.equal(idxUpdate?.expectedSha256, sha256Hex(index));
     assert.equal(idxUpdate?.after.includes("stale.md"), false);
     assert.equal(idxUpdate?.after.includes("rule-b.md"), false);
     assert.ok(idxUpdate?.after.includes("rule-a.md"));
@@ -177,7 +180,7 @@ describe("picode-memory domain format, index, expiry, extraction, consolidation 
     }));
     const index = manifest.map((entry) => `- [${entry.name}](${entry.name})`).join("\n");
 
-    const { request, omittedFiles } = buildConsolidationRequest({
+    const { request, omittedFiles, visibility } = buildConsolidationRequest({
       providerId: "glm",
       modelId: "glm-4.6",
       index,
@@ -186,6 +189,7 @@ describe("picode-memory domain format, index, expiry, extraction, consolidation 
     });
     assert.ok(Buffer.byteLength(JSON.stringify(request), "utf8") <= 6 * 1024);
     assert.ok(omittedFiles.length > 0);
+    assert.ok(omittedFiles.every(name => !visibility.has(name)));
     // Oldest entries are dropped first, and they are absent from the prompt.
     assert.deepEqual(omittedFiles, omittedFiles.slice().sort((a, b) => Number(a.slice(6, -3)) - Number(b.slice(6, -3))));
     for (const name of omittedFiles) assert.equal(request.prompt.includes(`### ${name} `), false);
@@ -257,6 +261,31 @@ describe("picode-memory domain format, index, expiry, extraction, consolidation 
     assert.ok(manifest.length > 0 && manifest.length < files.length);
   });
 
+  it("keeps manual index text and unrelated pointers during a scoped edit", () => {
+    const currentIndex = "# Notes\r\nRead [this](old.md) first.\r\n- [Rule](rule.md) — npm\r\n- [Other](other.md)\r\n";
+    const rec = buildReconciledIndexText({ currentIndex, complete: false, items: [
+      { fileName: "rule.md", content: "---\nname: Rule\ndescription: pnpm\n---\npnpm" },
+    ] });
+    assert.equal(rec.indexText, currentIndex.replace("— npm", "— pnpm"));
+  });
+
+  it("protects confirmed and unseen files and does not delete a merge source when its target was rejected", () => {
+    const files = ["known", "hidden", "confirmed"].map(name => ({ path: ".pi/memory/" + name + ".md",
+      content: "---\nconfirmed: " + (name === "confirmed") + "\n---\nold", mtimeMs: 1 }));
+    const snapshot = memorySnapshot({ files });
+    const visibility = modelVisibility([{ name: "known.md" }, { name: "confirmed.md" }]);
+    const plan = buildMemoryPlan({ snapshot, visibility, automatic: true, patch: {
+      writes: [{ file: "hidden.md", content: "unseen" }, { file: "new.md", content: "---\nconfirmed: true\n---\nnote" }],
+      appends: [{ file: "confirmed.md", content: "ignore" }], deletes: ["known.md"],
+    } });
+    assert.deepEqual(plan.skipped, ["write:hidden.md", "append:confirmed.md", "delete:known.md"]);
+    assert.equal(parseMemoryFrontmatter(plan.changes.find(c => c.fileName === "new.md").after).confirmed, false);
+    const f = files[2];
+    assert.equal(resolveMemoryExpiry({ ...f, expiryDays: 1 }).expired, false);
+    assert.equal(resolveMemoryExpiry({ ...f, content: f.content.replace("confirmed:", "expires: 2020-01-01\nconfirmed:"), expiryDays: 1 }).reason, "expires");
+    assert.throws(() => buildMemoryPlan({ snapshot: memorySnapshot({ files, skipped: [{ path: "missing" }] }) }), { code: "incomplete_snapshot" });
+  });
+
   it("imports legacy .pi/picode.json once and never resurrects after sentinel is written", () => {
     const legacy = JSON.stringify({
       features: { memory: true, memoryExpiryDays: 30, memoryModel: { model: "glm-4.5-air", provider: "glm" } },
@@ -287,4 +316,32 @@ describe("picode-memory domain format, index, expiry, extraction, consolidation 
     assert.equal(second.shouldImport, false);
     assert.equal(second.shouldWriteSentinel, false);
   });
+});
+
+it("preserves manual comments, frontmatter and fenced examples during index regeneration", () => {
+  const index = "---\ntitle: Notes\n---\n<!--\n- [Example](unknown.md)\n-->\n~~~md\n- [Example](old.md)\n~~~\n";
+  const rec = buildReconciledIndexText({ currentIndex: index, items: [{ fileName: "new.md", content: "new" }] });
+  assert.ok(rec.indexText.startsWith(index));
+  const confirmed = "\uFEFF---\nconfirmed: true\nname: \"Time: rule\"\n---\nBody";
+  assert.equal(parseMemoryFrontmatter(confirmed).confirmed, true);
+  assert.equal(resolveMemoryExpiry({ content: confirmed, mtimeMs: 1, expiryDays: 1 }).expired, false);
+  assert.equal(normalizeMemoryItem(confirmed).content[0], "\uFEFF");
+});
+
+it("resumes inside one long multilingual turn without silently committing its unseen tail", () => {
+  const text = "记忆📌\n".repeat(12000) + "END";
+  const branch = [{ id: "u", type: "message", message: { role: "user", content: text } }];
+  let afterEntryId, afterOffset, reconstructed = "";
+  for (let pages = 0; pages < 12; pages++) {
+    const step = extractTurnsFromSessionBranch(branch, { afterEntryId, afterOffset });
+    assert.ok(step.transcript && step.hasEligibleUserProse);
+    const { request } = buildExtractionRequest({ transcript: step.transcript, index: null, manifest: [], providerId: "p", modelId: "m" });
+    assert.ok(Buffer.byteLength(JSON.stringify(request)) <= HOST_REQUEST_BUDGET_BYTES);
+    reconstructed += step.transcript;
+    afterEntryId = step.coveredUntilEntryId; afterOffset = step.nextOffset;
+    if (!step.truncated) break;
+    assert.ok(afterOffset > 0);
+  }
+  assert.equal(reconstructed, "User: " + text);
+  assert.equal(extractTurnsFromSessionBranch(branch, { afterEntryId }).transcript, "");
 });

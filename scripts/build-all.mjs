@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensurePluginDependencies } from "./plugin-deps.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGINS_DIR = join(ROOT, "plugins");
@@ -62,10 +63,7 @@ for (const name of pluginNames) {
   }
 
   if (!skipUiBuild && pkg.scripts?.["build:ui"]) {
-    if (!existsSync(join(pluginDir, "node_modules"))) {
-      console.log(`[${name}] npm ci`);
-      runCommand("npm", ["ci"], pluginDir);
-    }
+    ensurePluginDependencies(pluginDir);
     console.log(`[${name}] npm run build:ui`);
     runCommand("npm", ["run", "build:ui"], pluginDir);
   }
