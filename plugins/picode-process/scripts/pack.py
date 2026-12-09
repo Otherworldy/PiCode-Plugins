@@ -18,6 +18,11 @@ ENTRIES = (
     "README.md",
     "extensions/processes.ts",
     "src/process-manager.mjs",
+    "ui/index.html",
+    "ui/app.js",
+    "ui/detail.js",
+    "ui/detail.css",
+    "ui/style.css",
 )
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 

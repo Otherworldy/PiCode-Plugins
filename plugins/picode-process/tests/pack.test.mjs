@@ -60,6 +60,11 @@ describe("picode-process packaging", { skip: !hasPython() && "python is unavaila
       "README.md",
       "extensions/processes.ts",
       "src/process-manager.mjs",
+      "ui/index.html",
+      "ui/app.js",
+      "ui/detail.js",
+      "ui/detail.css",
+      "ui/style.css",
     ]);
   });
 });

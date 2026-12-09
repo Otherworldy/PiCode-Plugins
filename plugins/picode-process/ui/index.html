@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Processes</title>
+<link rel="stylesheet" href="./style.css" />
+<link rel="stylesheet" href="./detail.css" />
+</head>
+<body>
+<div class="page" id="history">
+  <header class="bar">
+    <div class="seg" id="seg" role="tablist" aria-label="process filters">
+      <button data-filter="all" class="on" role="tab"><span data-i18n="all">全部</span><span class="n" id="nAll">0</span></button>
+      <button data-filter="running" role="tab"><span data-i18n="running">运行中</span><span class="n" id="nRun">0</span></button>
+      <button data-filter="finished" role="tab"><span data-i18n="finished">已结束</span><span class="n" id="nDone">0</span></button>
+    </div>
+    <div class="tools">
+      <button class="btn" id="clearBtn" aria-haspopup="menu" aria-expanded="false">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
+        <span class="chev"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+      </button>
+      <div class="menu" id="clearMenu" role="menu" hidden>
+        <button class="menu-item" id="clearFinished" role="menuitem">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
+          <span data-i18n="clearFinished">清除已结束</span>
+          <span class="k" id="menuDone">0</span>
+        </button>
+        <div class="menu-sep"></div>
+        <button class="menu-item danger" id="clearAll" role="menuitem">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6"/></svg>
+          <span data-i18n="clearAll">清空全部</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="list" id="list" aria-live="polite"></main>
+</div>
+
+<div class="scrim" id="scrim" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+    <div class="dlg-body">
+      <h3 id="dlgTitle"><span data-i18n="clearTitle">清空进程列表？</span></h3>
+      <p id="dlgText"></p>
+    </div>
+    <div class="dlg-acts">
+      <button class="btn" id="dlgCancel"><span data-i18n="cancel">取消</span></button>
+      <button class="btn danger" id="dlgOk"><span data-i18n="stopAndClear">停止并清空</span></button>
+    </div>
+  </div>
+</div>
+
+<main class="detail" id="detail" hidden>
+  <header class="dhead">
+    <button class="icon back" id="back" type="button" title="返回">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
+    </button>
+    <span class="node" id="glyph" aria-hidden="true"></span>
+    <h1 id="name">—</h1>
+    <span class="pill" id="status">运行中</span>
+    <span class="elapsed mono" id="elapsed"></span>
+    <span class="pid mono" id="meta">—</span>
+    <div class="dactions">
+      <button class="icon" id="copy" type="button" title="复制">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></svg>
+      </button>
+      <button class="icon danger" id="stop" type="button" title="停止">
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5" /></svg>
+        <span class="sr" data-i18n="stop">停止</span>
+      </button>
+    </div>
+  </header>
+
+  <section class="console">
+    <div class="logbar">
+      <span class="cmdp">❯</span>
+      <span class="logcmd mono" id="command">—</span>
+      <span class="logcount" id="lines">0</span>
+      <span class="live" id="live"><i></i><span data-i18n="live">实时</span></span>
+      <button class="lbtn" id="wrap" type="button" aria-pressed="true" data-i18n="wrap">换行</button>
+    </div>
+    <div class="logbody" id="scroll" tabindex="0">
+      <pre class="mono" id="log"></pre>
+      <div class="logempty" id="logempty" hidden>
+        <span class="logdot"></span>
+        <span id="logemptytext">等待输出…</span>
+      </div>
+    </div>
+    <button class="jump" id="jump" type="button" hidden data-i18n="jump">跳到最新</button>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script src="./detail.js" defer></script>
+<script src="./app.js" defer></script>
+</body>
+</html>

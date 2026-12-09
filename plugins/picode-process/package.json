@@ -1,6 +1,6 @@
 {
   "name": "picode-process",
-  "version": "0.3.1",
+  "version": "0.6.3",
   "description": "Manage background shell processes with live log streaming and PiCode GUI surfaces via standard Pi Extensions + native GUI Bridge.",
   "license": "MIT",
   "type": "module",

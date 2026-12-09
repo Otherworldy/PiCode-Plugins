@@ -37,7 +37,6 @@ function lastLogLine(text) {
 const PROCESS_ACTIONS = ["start", "list", "output", "stop"];
 const STATUS_FILTERS = ["all", "running", "exited"];
 const FINISH_NOTICE_TYPE = "picode_process_finish";
-const CAPSULE_FINISHED_LIMIT = 5;
 
 const STATUS_I18N: Record<string, { "en-US": string; "zh-CN": string }> = {
   running: { "en-US": "running", "zh-CN": "运行中" },
@@ -46,6 +45,25 @@ const STATUS_I18N: Record<string, { "en-US": string; "zh-CN": string }> = {
   failed: { "en-US": "failed", "zh-CN": "已失败" },
   killed: { "en-US": "stopped", "zh-CN": "已停止" },
 };
+
+const STATUS_TONE: Record<string, string> = {
+  running: "success",
+  terminating: "warning",
+  completed: "neutral",
+  failed: "danger",
+  killed: "neutral",
+};
+
+function i18n(zh: string, en: string) {
+  return { $i18n: { "en-US": en, "zh-CN": zh } };
+}
+
+function formatClock(timestamp: number) {
+  const date = new Date(timestamp);
+  return [date.getHours(), date.getMinutes(), date.getSeconds()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+}
 
 function formatDisplaySummary(row) {
   const statusMap = STATUS_I18N[row.status];
@@ -58,9 +76,10 @@ function formatDisplaySummary(row) {
   };
 }
 
-/** 胶囊行的状态文字：运行中不显示（已有秒表与停止按钮），终态显示落定原因。 */
+/** 列表与日志详情共用的状态徽标：运行中、正在停止、以及终态的落定原因。 */
 function formatDisplayStatus(row) {
-  if (row.running) return "";
+  if (row.stopping) return { $i18n: STATUS_I18N.terminating };
+  if (row.running) return { $i18n: STATUS_I18N.running };
   const byUser = row.status === "killed" && row.stopOrigin === "user";
   const labels = byUser
     ? { "en-US": "stopped by user", "zh-CN": "用户已停止" }
@@ -86,68 +105,80 @@ function finishLogLine(row) {
 export function createProcessesExtension(options = {}) {
   return function processesExtension(pi) {
     const gui = readGuiHandle(pi);
-    let activeProcessId = null;
+    let detailId: string | null = null;
 
-    const publishSnapshot = () => {
+    const buildSnapshot = () => {
       const rawRows = manager.list("all");
-      const rawRunning = rawRows.filter((r) => r.running);
-      if (!activeProcessId || !rawRows.some((r) => r.id === activeProcessId)) {
-        activeProcessId = rawRunning[0]?.id ?? rawRows[0]?.id ?? null;
-      }
+      if (detailId && !rawRows.some((row) => row.id === detailId)) detailId = null;
 
-      const rows = rawRows.map((row) => ({
-        ...row,
-        selected: row.id === activeProcessId,
-        displayTitle: formatDisplayTitle(row),
-        displaySummary: formatDisplaySummary(row),
-        displayStatus: formatDisplayStatus(row),
-        displayElapsed: formatElapsed(row.startedAt, row.endedAt),
-      }));
-      const runningRows = rows.filter((r) => r.running);
-      const runningCount = runningRows.length;
-      const finishedCount = rows.length - runningCount;
-      const activeRow = rows.find((r) => r.id === activeProcessId) ?? null;
-      // 胶囊只保留运行中的进程和最近几个终态进程，后者用来看到「用户已停止 / 已失败」。
-      const recentFinished = rows
+      const rows = rawRows.map((row) => {
+        const statusTone = STATUS_TONE[row.status] ?? "neutral";
+        return {
+          ...row,
+          selected: row.id === detailId,
+          displayTitle: formatDisplayTitle(row),
+          displaySummary: formatDisplaySummary(row),
+          displayStatus: formatDisplayStatus(row),
+          displayElapsed: formatElapsed(row.startedAt, row.endedAt),
+          statusTone,
+          settled: !row.running,
+          completed: row.status === "completed",
+          failed: row.status === "failed",
+          stopped: row.status === "killed",
+          canStop: row.running && !row.stopping,
+        };
+      });
+      const runningRows = rows
+        .filter((r) => r.running)
+        .sort((a, b) => b.startedAt - a.startedAt);
+      const finishedRows = rows
         .filter((r) => !r.running)
-        .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
-        .slice(0, CAPSULE_FINISHED_LIMIT);
+        .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+      const runningCount = runningRows.length;
+      const finishedCount = finishedRows.length;
+      const totalCount = rows.length;
 
-      gui.publishState("capsule", {
+      const listRow = (row) => ({
+        id: row.id,
+        streamId: row.streamId,
+        name: row.displayTitle,
+        command: row.command,
+        status: row.status,
+        running: row.running,
+        stopping: row.stopping,
+        stopOrigin: row.stopOrigin,
+        startedAt: row.startedAt,
+        endedAt: row.endedAt,
+        exitCode: row.exitCode,
+        pid: row.pid,
+      });
+
+      const panel = {
+        detailId,
+        processes: rows.map(listRow),
+        runningCount,
+        finishedCount,
+        totalCount,
+      };
+
+      const capsule = {
         runningCount,
         hasRunning: runningCount > 0,
-        hasProcesses: rows.length > 0,
+        // Only the composer uses this badge; the collapsed status capsule has no process tag.
         badge: runningCount > 0 ? String(runningCount) : "",
-        summary:
-          runningCount > 0
-            ? {
-                $i18n: {
-                  "en-US": `${runningCount} running`,
-                  "zh-CN": `${runningCount} 个运行中`,
-                },
-              }
-            : "",
-        processes: [...runningRows, ...recentFinished],
-      });
+        summary: runningCount > 0 ? i18n(`${runningCount} 个运行中`, `${runningCount} running`) : "",
+        runningLabel: i18n(`${runningCount} 个运行中`, `${runningCount} running`),
+        processes: runningRows,
+      };
 
-      gui.publishState("process-logs", {
-        runningCount,
-        hasProcesses: rows.length > 0,
-        hasMultiple: rows.length > 1,
-        hasFinished: finishedCount > 0,
-        activeProcessId: activeRow?.id ?? null,
-        activeStreamId: activeRow?.streamId ?? "none",
-        activeCommand: activeRow?.command ?? "",
-        activeTitle: activeRow?.displayTitle ?? {
-          $i18n: {
-            "en-US": "No processes",
-            "zh-CN": "暂无进程",
-          },
-        },
-        activeRunning: Boolean(activeRow?.running),
-        activeStopping: Boolean(activeRow?.stopping),
-        processes: rows,
-      });
+      return { panel, capsule };
+    };
+
+    // 侧栏列表/日志是自定义 page：只发原始字段，筛选/分组/文案由页面本地处理。
+    const publishSnapshot = () => {
+      const snapshot = buildSnapshot();
+      gui.publishState("capsule", snapshot.capsule);
+      gui.publishState("process-logs", snapshot.panel);
     };
 
     const publishAll = () => {
@@ -226,17 +257,53 @@ export function createProcessesExtension(options = {}) {
         return result;
       });
 
-      gui.onCall("selectProcess", async (params) => {
-        const id = typeof params?.id === "string" ? params.id : "";
-        if (id) activeProcessId = id;
+      const select = (params) => {
+        const id = params?.id;
+        if (!manager.list("all").some((row) => row.id === id)) return { ok: false };
+        detailId = id;
         publishAll();
-        return { ok: true, activeProcessId };
+        return { ok: true };
+      };
+      const list = () => {
+        detailId = null;
+        publishAll();
+        return { ok: true };
+      };
+
+      // Actions inside the page change state only. Native entries also focus
+      // this session's one panel, after publishing the requested view.
+      gui.onCall("selectProcess", select);
+      gui.onCall("backToList", list);
+      gui.onCall("openProcess", (params) => {
+        const res = select(params);
+        if (res.ok) gui.openSurface("process-logs");
+        return res;
+      });
+      gui.onCall("openList", () => {
+        const res = list();
+        gui.openSurface("process-logs");
+        return res;
+      });
+
+      gui.onCall("refresh", () => {
+        const { panel } = buildSnapshot();
+        const log = panel.detailId ? (manager.output(panel.detailId, 200)?.text ?? "").slice(-20000) : "";
+        return { panel, log };
       });
 
       gui.onCall("clearFinished", async () => {
         const res = manager.clearFinished();
         publishAll();
         return res;
+      });
+
+      gui.onCall("clearAll", async () => {
+        const running = manager.list("running");
+        await Promise.allSettled(running.map((row) => manager.stop(row.id, "user")));
+        manager.clearFinished();
+        detailId = null;
+        publishAll();
+        return { ok: true };
       });
     }
 
@@ -301,7 +368,6 @@ export function createProcessesExtension(options = {}) {
             name: readString(params, "name") || undefined,
             cwd: readString(params, "cwd") || ctx?.cwd,
           });
-          activeProcessId = row.id;
           publishAll();
           return textResult(`Started background process ${row.id} (${row.name}): ${row.command}`, {
             action,

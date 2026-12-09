@@ -56,6 +56,7 @@ function createFakeGui() {
     states: {},
     calls: {},
     streams: [],
+    openSurfaces: [],
     publishState(surfaceId, state) {
       this.states[surfaceId] = state;
     },
@@ -64,6 +65,9 @@ function createFakeGui() {
     },
     onCall(action, handler) {
       this.calls[action] = handler;
+    },
+    openSurface(surfaceId) {
+      this.openSurfaces.push(surfaceId);
     },
   };
 }
@@ -158,10 +162,17 @@ describe("picode-process tools", () => {
       assert.equal(userNotice.message.display, false);
       assert.match(userNotice.message.content, new RegExp(`${namedId} \\(tick-1s\\) was stopped by the user`));
 
-      const stoppedRow = pi.gui.states.capsule.processes.find((row) => row.id === namedId);
+      // 浮动胶囊只保留运行中的进程，终态历史落在侧栏列表里
+      assert.equal(pi.gui.states.capsule.processes.some((row) => row.id === namedId), false);
+      const stoppedRow = pi.gui.states["process-logs"].processes.find((row) => row.id === namedId);
       assert.equal(stoppedRow?.running, false);
-      assert.equal(stoppedRow?.displayStatus.$i18n["zh-CN"], "用户已停止");
-      assert.match(stoppedRow?.displayElapsed ?? "", /^\d/);
+      assert.equal(stoppedRow?.status, "killed");
+      assert.equal(stoppedRow?.stopOrigin, "user");
+      // A history-only session no longer contributes a capsule section.
+      assert.equal(pi.gui.states.capsule.hasRunning, false);
+      assert.equal(pi.gui.states.capsule.badge, "");
+      assert.equal(pi.gui.states["capsule-badge"], undefined);
+      assert.ok(Number.isFinite(stoppedRow?.endedAt));
       assert.ok(
         pi.gui.streams.some(
           (item) => item.streamId === stoppedRow.streamId && item.chunk.includes("stopped by user"),
@@ -177,6 +188,9 @@ describe("picode-process tools", () => {
         ctx,
       );
       const selfStoppedId = selfStopped.details.process.id;
+      assert.equal(pi.gui.states["process-logs"].totalCount, 2);
+      assert.equal(pi.gui.states.capsule.hasRunning, true);
+      assert.equal(pi.gui.states.capsule.runningLabel.$i18n["zh-CN"], "1 个运行中");
       await tool.execute("stop-self", { action: "stop", id: selfStoppedId }, null, null, ctx);
       await new Promise((resolve) => setTimeout(resolve, 500));
       assert.equal(
@@ -199,8 +213,97 @@ describe("picode-process tools", () => {
       );
       assert.equal(exitNotice.message.display, false);
       assert.match(exitNotice.message.content, /finished with exit code 0/);
-      const finishedRow = pi.gui.states.capsule.processes.find((row) => row.id === quickId);
-      assert.equal(finishedRow?.displayStatus.$i18n["zh-CN"], "已完成");
+      const finishedRow = pi.gui.states["process-logs"].processes.find((row) => row.id === quickId);
+      assert.equal(finishedRow?.status, "completed");
+      assert.equal(finishedRow?.exitCode, 0);
+    } finally {
+      await pi.handlers.session_shutdown();
+    }
+  });
+
+  it("publishes raw process rows for the list page and handles clear actions", async () => {
+    const pi = createFakePi();
+    pi.gui = createFakeGui();
+    createProcessesExtension()(pi);
+    const [tool] = pi.tools;
+    const ctx = { cwd: process.cwd() };
+    const longRunning = `"${process.execPath.replace(/\\/g, "/")}" -e "setInterval(() => {}, 1000)"`;
+    const pane = () => pi.gui.states["process-logs"];
+
+
+    try {
+      const started = await tool.execute(
+        "start-ui",
+        { action: "start", command: longRunning, name: "ui-probe" },
+        null,
+        null,
+        ctx,
+      );
+      const id = started.details.process.id;
+
+      // 列表页拿到原始行，自行做筛选/分组/本地化
+      assert.equal(pane().totalCount, 1);
+      assert.equal(pane().runningCount, 1);
+      assert.equal(pane().processes[0]?.id, id);
+      assert.equal(pane().processes[0]?.name, "ui-probe");
+      assert.equal(pane().processes[0]?.status, "running");
+      assert.equal(pane().processes[0]?.running, true);
+      assert.equal(pi.gui.states.capsule.badge, "1");
+      assert.equal(pi.gui.states["capsule-badge"], undefined);
+      assert.equal(pi.gui.states.capsule.hasRunning, true);
+      assert.deepEqual(pi.gui.states.capsule.processes.map((p) => p.id), [id]);
+      assert.equal(pane().detailId, null);
+      assert.equal(pi.gui.states["process-detail"], undefined);
+
+      // External entries focus one panel; in-panel navigation never mounts a new page.
+      await pi.gui.calls.openProcess({ id });
+      assert.deepEqual(pi.gui.openSurfaces, ["process-logs"]);
+      assert.equal(pane().detailId, id);
+      await pi.gui.calls.backToList();
+      assert.equal(pane().detailId, null);
+      await pi.gui.calls.selectProcess({ id });
+      assert.equal(pane().detailId, id);
+      assert.deepEqual(pi.gui.openSurfaces, ["process-logs"]);
+      const refreshed = await pi.gui.calls.refresh();
+      assert.deepEqual(refreshed.panel, pane());
+      assert.equal(typeof refreshed.log, "string");
+      assert.equal((await pi.gui.calls.openProcess({ id: "missing" })).ok, false);
+      assert.deepEqual(pi.gui.openSurfaces, ["process-logs"]);
+
+      // Opening "all history" also clears a previously selected process.
+      await pi.gui.calls.openList();
+      assert.deepEqual(pi.gui.openSurfaces, ["process-logs", "process-logs"]);
+      assert.equal(pane().detailId, null);
+      await pi.gui.calls.selectProcess({ id });
+
+      // 停止后列表行落定，composer 计数归零并隐藏
+      await pi.gui.calls.stop({ id });
+      const settled = await waitFor(() => pane().processes.find((row) => !row.running));
+      assert.equal(settled?.status, "killed");
+      assert.equal(settled?.stopOrigin, "user");
+      assert.equal(pi.gui.states.capsule.badge, "");
+      assert.deepEqual(pi.gui.states.capsule.processes, []);
+
+      // 清除已结束
+      const cleared = await pi.gui.calls.clearFinished();
+      assert.ok(cleared);
+      assert.deepEqual(pane().processes, []);
+      assert.equal(pane().detailId, null);
+
+      // 清空全部：先停掉运行中的进程，再删除全部记录
+      const first = await tool.execute("start-a", { action: "start", command: longRunning, name: "a" }, null, null, ctx);
+      const second = await tool.execute("start-b", { action: "start", command: longRunning, name: "b" }, null, null, ctx);
+      assert.equal(pane().runningCount, 2);
+      assert.equal(pi.gui.states.capsule.badge, "2");
+      const all = await pi.gui.calls.clearAll();
+      assert.equal(all.ok, true);
+      assert.deepEqual(pane().processes, []);
+      assert.equal(pane().totalCount, 0);
+      assert.equal(pane().detailId, null);
+      assert.equal(pi.gui.states.capsule.hasRunning, false);
+      assert.equal(pi.gui.states.capsule.badge, "");
+      assert.equal(first.details.process.name, "a");
+      assert.equal(second.details.process.name, "b");
     } finally {
       await pi.handlers.session_shutdown();
     }
