@@ -1,6 +1,6 @@
 /**
- * Text-only ask v2 catalog/answer mapping and question normalization shared
- * with the rich tool. Both entries ship as plain Node ESM.
+ * Question contract shared by the ask v2 tool catalog, the `ask` message and the
+ * tool-result formatter. Dependency-free so the plugin ships as plain Node ESM.
  *
  * Rules ported from pi-ask-me (src/ask.ts) stay validated — never clamped: a malformed
  * questionnaire is an error the model can fix, not something the plugin quietly rewrites.
@@ -8,9 +8,7 @@
  * MAX_HEADER_LENGTH code points instead of failing the call.
  */
 
-export const ASK_TOOL_NAME = "ask_user_question_text";
-export const RICH_TOOL_NAME = "ask_user_question";
-export const MAX_RICH_ITEMS = 32;
+export const ASK_TOOL_NAME = "ask_user_question";
 export const MAX_QUESTIONS = 4;
 export const MIN_OPTIONS = 2;
 export const MAX_OPTIONS = 4;
@@ -40,8 +38,7 @@ export const MAX_PAYLOAD_BYTES = 1_000_000;
 const RESERVED_LABELS = new Set(["other", "type something.", "next", "自己输入"]);
 
 export const ASK_TOOL_DESCRIPTION = [
-  "Text-only fallback when the rich ask_user_question tool is unavailable or policy requires the native text questionnaire. Never re-ask after a submitted, cancelled, or failed interaction.",
-  "Ask 1-4 structured questions with 2-4 options each when a missing decision would change what you implement.",
+  "Ask the user 1-4 structured questions with 2-4 options each when a missing decision would change what you implement.",
   "Pass questions as function parameters (question, header, options[].label, options[].description, options[].preview, multiSelect). Do not send the questionnaire as chat text.",
   "The host renders these in its own question UI and returns the chosen answers; wait for the tool result before write/edit/bash.",
   "Set multiSelect when several answers can be valid together.",
@@ -155,18 +152,16 @@ function optionalText(value, field) {
   return { ok: true, text: value.trim() };
 }
 
-export function normalizeQuestions(input, { rich = false } = {}) {
-  const questionLimit = rich ? MAX_RICH_ITEMS : MAX_QUESTIONS;
-  const optionLimit = rich ? MAX_RICH_ITEMS : MAX_OPTIONS;
+export function normalizeQuestions(input) {
   const { list, prose } = readQuestionList(input);
   if (prose) {
     return { ok: false, message: "Error: questions must be a function parameter array, not text" };
   }
   if (!Array.isArray(list) || list.length < 1) {
-    return { ok: false, message: `Error: provide 1-${questionLimit} questions` };
+    return { ok: false, message: "Error: provide 1-4 questions" };
   }
-  if (list.length > questionLimit) {
-    return { ok: false, message: `Error: at most ${questionLimit} questions` };
+  if (list.length > MAX_QUESTIONS) {
+    return { ok: false, message: `Error: at most ${MAX_QUESTIONS} questions` };
   }
 
   const out = [];
@@ -194,13 +189,9 @@ export function normalizeQuestions(input, { rich = false } = {}) {
       return { ok: false, message: "Error: multiSelect must be a boolean" };
     }
 
-    const rawOptions = rich && entry.options === undefined ? [] : restoreJsonArray(entry.options);
-    const minimum = rich ? 0 : MIN_OPTIONS;
-    if (!rawOptions || rawOptions.length < minimum || rawOptions.length > optionLimit) {
-      return { ok: false, message: `Error: each question needs ${minimum}-${optionLimit} options` };
-    }
-    if (entry.multiSelect && !rawOptions.length) {
-      return { ok: false, message: "Error: multiSelect requires choices" };
+    const rawOptions = restoreJsonArray(entry.options);
+    if (!rawOptions || rawOptions.length < MIN_OPTIONS || rawOptions.length > MAX_OPTIONS) {
+      return { ok: false, message: `Error: each question needs ${MIN_OPTIONS}-${MAX_OPTIONS} options` };
     }
 
     const multiSelect = entry.multiSelect === true;
@@ -219,7 +210,7 @@ export function normalizeQuestions(input, { rich = false } = {}) {
       if (RESERVED_LABELS.has(label.toLowerCase())) {
         return {
           ok: false,
-          message: `Error: reserved label ${JSON.stringify(label)} - ${rich ? "the user can already write a custom answer" : "the host appends its own Type something. / Other / Next row"}`,
+          message: `Error: reserved label ${JSON.stringify(label)} - the host appends its own Type something. / Other / Next row`,
         };
       }
       const key = label.toLowerCase();
@@ -235,9 +226,10 @@ export function normalizeQuestions(input, { rich = false } = {}) {
           message: `Error: option description exceeds ${MAX_DESCRIPTION_LENGTH} characters`,
         };
       }
-      // v2 只显示单选预览；新页面在各自的选项下展开预览，与是否多选无关。
+      // 与旧包一致：preview 是单选选项的示意稿，多选时不发送（选择组合无法对应单张示意）。
+      // 注定被丢弃的字段不校验，否则模型会收到一条针对它根本没用的字段的报错。
       let preview = "";
-      if (rich || !multiSelect) {
+      if (!multiSelect) {
         const rawPreview = optionalText(raw.preview, "option preview");
         if (!rawPreview.ok) return { ok: false, message: rawPreview.message };
         if (rawPreview.text.length > MAX_PREVIEW_LENGTH) {
@@ -259,15 +251,9 @@ export function normalizeQuestions(input, { rich = false } = {}) {
     if (!header.ok) return { ok: false, message: header.message };
     // 按码点切，不按 UTF-16 单元：emoji 被切成半个代理对会变成非法字符。
     const chip = [...header.text].slice(0, MAX_HEADER_LENGTH).join("");
-    const context = optionalText(rich ? entry.context : undefined, "question context");
-    if (!context.ok) return context;
-    if (context.text.length > MAX_PREVIEW_LENGTH) {
-      return { ok: false, message: `Error: context exceeds ${MAX_PREVIEW_LENGTH} characters` };
-    }
     out.push({
       question,
       options,
-      ...(context.text ? { context: context.text } : {}),
       ...(chip ? { header: chip } : {}),
       ...(multiSelect ? { multiSelect: true } : {}),
     });
@@ -289,8 +275,6 @@ export function normalizeQuestions(input, { rich = false } = {}) {
   }
 
   // 逐字段都合法也可能整帧超宿主上限：宿主按字节杀整行，这里先报可修的错。
-  // 富问卷由 SDK 检查最终声明（包括字段 ID 和 viewData）的 64 KiB 限制。
-  if (rich) return { ok: true, questions: out };
   const bytes = Buffer.byteLength(JSON.stringify(out), "utf8");
   if (bytes > MAX_PAYLOAD_BYTES) {
     return {

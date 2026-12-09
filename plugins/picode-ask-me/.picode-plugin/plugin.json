@@ -1,141 +1,37 @@
 {
   "name": "picode-ask-me",
-  "version": "0.4.0",
+  "version": "0.3.0",
   "displayName": "Ask Me",
   "displayNameI18n": {
     "en-US": "Ask Me",
     "zh-CN": "结构化提问"
   },
-  "description": "Ask readable structured questions with optional per-question image answers.",
+  "description": "Ask the user structured questions through the PiCode native plugin Host API (ask v2).",
   "descriptionI18n": {
-    "en-US": "Ask readable structured questions with optional per-question image answers.",
-    "zh-CN": "用 Markdown 展示问题、选项和示例，支持逐题选择、填写文字或附上截图。"
+    "en-US": "Ask the user structured questions through the PiCode native plugin Host API (ask v2).",
+    "zh-CN": "通过 PiCode 原生插件 Host API 向用户提出结构化问题（ask v2）。"
   },
   "author": "picode-ask-me",
   "license": "MIT",
   "keywords": [
     "picode-plugin",
-    "toolInteraction",
-    "questionnaire",
-    "markdown",
-    "image-answers",
-    "ask-v2"
+    "ask",
+    "ask-v2",
+    "question",
+    "clarify",
+    "native-host-api"
   ],
   "contributions": {
     "schemaVersion": 1,
     "entries": [
-      {
-        "id": "questionnaire",
-        "kind": "toolInteraction",
-        "version": 1,
-        "surfaceId": "answer-page",
-        "entry": "src/rich.mjs",
-        "tool": {
-          "name": "ask_user_question",
-          "description": "Use this questionnaire for missing user decisions. Ask the questions together as function arguments, then wait for the result. Usually ask 1–4 concise questions. Add optional Markdown context (short lists, tables, fenced code) when it helps compare choices. Options are optional. Keep labels short and literal; use description for trade-offs and preview for an expandable example of that option only. Set multiSelect for independent choices. Every field also accepts a written note and, when the host permits, screenshots, even without a selection. Do not add Other, upload instructions, file paths, base64 or image Markdown as substitutes for user attachments. Do not re-ask after cancellation.",
-          "inputSchema": {
-            "type": "object",
-            "required": [
-              "questions"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "questions": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 32,
-                "description": "Group related questions; prefer 1–4. The complete declaration must fit 64 KiB.",
-                "items": {
-                  "type": "object",
-                  "required": [
-                    "question"
-                  ],
-                  "additionalProperties": false,
-                  "properties": {
-                    "question": {
-                      "type": "string",
-                      "maxLength": 4000,
-                      "description": "A concise, self-contained question in the user's language. Put longer material in context."
-                    },
-                    "header": {
-                      "type": "string",
-                      "maxLength": 16,
-                      "description": "Short chip, e.g. Scope, Auth."
-                    },
-                    "multiSelect": {
-                      "type": "boolean",
-                      "description": "True when several options can be chosen together."
-                    },
-                    "options": {
-                      "type": "array",
-                      "minItems": 0,
-                      "maxItems": 32,
-                      "description": "Optional choices; omit for an open question. Do not add a custom-answer option.",
-                      "items": {
-                        "type": "object",
-                        "required": [
-                          "label"
-                        ],
-                        "additionalProperties": false,
-                        "properties": {
-                          "label": {
-                            "type": "string",
-                            "maxLength": 60,
-                            "description": "1-5 words. Append (Recommended) to the preferred option and put it first."
-                          },
-                          "description": {
-                            "type": "string",
-                            "maxLength": 4000,
-                            "description": "Optional Markdown explanation of this choice and its trade-offs."
-                          },
-                          "preview": {
-                            "type": "string",
-                            "maxLength": 16000,
-                            "description": "Optional expandable Markdown example for this option only (single- or multi-select)."
-                          }
-                        }
-                      }
-                    },
-                    "context": {
-                      "type": "string",
-                      "maxLength": 16000,
-                      "description": "Optional Markdown background, comparison table or code sample."
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
-      {
-        "id": "answer-page",
-        "kind": "ui",
-        "version": 1,
-        "scope": "session",
-        "slot": "session.interaction",
-        "renderer": "page",
-        "title": "Ask Me",
-        "titleI18n": {
-          "en-US": "Ask Me",
-          "zh-CN": "结构化提问"
-        },
-        "page": {
-          "entry": "ui/index.html"
-        },
-        "capabilities": [
-          "session.toolInteraction.respond",
-          "session.toolInteraction.images"
-        ]
-      },
       {
         "id": "ask",
         "kind": "ask",
         "version": 2,
         "entry": "src/native.mjs",
         "tool": {
-          "name": "ask_user_question_text",
-          "description": "Text-only fallback when the rich ask_user_question tool is unavailable or policy requires the native text questionnaire. Never re-ask after a submitted, cancelled, or failed interaction. Ask 1-4 structured questions with 2-4 options each when a missing decision would change what you implement. Pass questions as function parameters (question, header, options[].label, options[].description, options[].preview, multiSelect). Do not send the questionnaire as chat text. The host renders these in its own question UI and returns the chosen answers; wait for the tool result before write/edit/bash. Set multiSelect when several answers can be valid together. Optional options[].preview is a markdown mockup of that one option only, never the other questions or options; it is shown for single-select questions. Do not author Type something. / Other / Next - the host appends its own custom answer row. If you recommend an option, put it first and append (Recommended) to its label. Group all clarifying questions into one call. If the result says the user declined, continue without asking again.",
+          "name": "ask_user_question",
+          "description": "Ask the user 1-4 structured questions with 2-4 options each when a missing decision would change what you implement. Pass questions as function parameters (question, header, options[].label, options[].description, options[].preview, multiSelect). Do not send the questionnaire as chat text. The host renders these in its own question UI and returns the chosen answers; wait for the tool result before write/edit/bash. Set multiSelect when several answers can be valid together. Optional options[].preview is a markdown mockup of that one option only, never the other questions or options; it is shown for single-select questions. Do not author Type something. / Other / Next - the host appends its own custom answer row. If you recommend an option, put it first and append (Recommended) to its label. Group all clarifying questions into one call. If the result says the user declined, continue without asking again.",
           "inputSchema": {
             "type": "object",
             "required": [

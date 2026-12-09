@@ -31,28 +31,15 @@ ENTRIES = (
     ".picode-plugin/plugin.json",
     "package.json",
     "README.md",
-    "licenses/Marked-LICENSE.md",
-    "licenses/PiCode-LICENSE.txt",
-    "licenses/PiCode-NOTICE.md",
     "src/native.mjs",
     "src/questions.mjs",
-    "src/interaction.mjs",
-    "src/rich.mjs",
-    "ui/index.html",
-    "ui/markdown.js",
-    "ui/messages.js",
-    "ui/page.js",
-    "ui/questions.js",
-    "ui/style.css",
-    "ui/vendor/marked.js",
-    "ui/vendor/picode.js",
 )
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 
 
 def build(target: Path) -> str:
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_STORED) as archive:
-        for name in sorted(ENTRIES):
+        for name in ENTRIES:
             data = (ROOT / name).read_bytes()
             info = zipfile.ZipInfo(name, FIXED_TIME)
             info.compress_type = zipfile.ZIP_STORED
@@ -134,8 +121,7 @@ def main() -> int:
     target = out_dir / f"picode-ask-me-{version}.zip"
 
     digest = build(target)
-    # 校验文件固定使用 LF，Git Bash 的 sha256sum 否则会把 CR 当成文件名的一部分。
-    Path(f"{target}.sha256").write_bytes(f"{digest}  {target.name}\n".encode("utf-8"))
+    Path(f"{target}.sha256").write_text(f"{digest}  {target.name}\n", encoding="utf-8")
     print(f"zip: {target}")
     print(f"sha256: {digest}")
     print(f"size: {target.stat().st_size} bytes")

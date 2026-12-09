@@ -147,25 +147,25 @@
     },
     {
       "name": "picode-ask-me",
-      "version": "0.4.0",
+      "version": "0.3.0",
       "displayName": "Ask Me",
       "displayName_i18n": {
         "en-US": "Ask Me",
         "zh-CN": "结构化提问"
       },
-      "description": "Ask questions with Markdown and optional image answers. Requires a PiCode build with toolInteraction v1; v5.0.0-beta.4 users should keep Ask Me 0.3.0.",
+      "description": "Ask structured clarifying questions with interactive options through the PiCode native Host API.",
       "description_i18n": {
-        "en-US": "Ask questions with Markdown and optional image answers. Requires a PiCode build with toolInteraction v1; v5.0.0-beta.4 users should keep Ask Me 0.3.0.",
-        "zh-CN": "用 Markdown 提问，可按题附图。需要支持 toolInteraction v1 的 PiCode；v5.0.0-beta.4 用户请保留 Ask Me 0.3.0。"
+        "en-US": "Ask structured clarifying questions with interactive options through the PiCode native Host API.",
+        "zh-CN": "通过 PiCode 原生插件 Host API 发起带选项的结构化澄清提问。"
       },
       "category": "utilities",
       "tags": [
         "picode-plugin",
-        "toolInteraction",
-        "questionnaire",
-        "markdown",
-        "image-answers",
-        "ask-v2"
+        "ask",
+        "ask-v2",
+        "question",
+        "clarify",
+        "native-host-api"
       ],
       "author": {
         "name": "PiCode",
@@ -175,8 +175,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ask-me-v0.4.0/picode-ask-me-0.4.0.zip",
-        "sha256": "840e557c06c33cd32a3e9b792c72ae17a291899495e97133e55325f475417450"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ask-me-v0.3.0/picode-ask-me-0.3.0.zip",
+        "sha256": "eae9aee21dd2ac678262302f38425f955f2e0feb3fe14ea491686b93d1623bcf"
       }
     },
     {
