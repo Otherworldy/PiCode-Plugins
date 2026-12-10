@@ -22,6 +22,11 @@ describe("manifest", () => {
     assert.equal(entry.version, 2);
     assert.equal(entry.entry, "src/native.mjs");
     assert.equal(entry.server, undefined);
+    assert.equal(entry.surfaceId, undefined);
+    assert.equal(entry.tool.name, "ask_user_question");
+    const option = entry.tool.inputSchema.properties.questions.items.properties.options.items.properties;
+    assert.equal(option.details.type, "array");
+    assert.equal(option.details.items.type, "string");
   });
 
   it("declares the localized metadata the settings list reads", () => {

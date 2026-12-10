@@ -73,10 +73,10 @@
         "en-US": "Ask Me",
         "zh-CN": "结构化提问"
       },
-      "description": "Ask structured clarifying questions with interactive options through the PiCode native Host API.",
+      "description": "Ask clear, structured questions in PiCode's native dialog, with Markdown comparisons, option bullets and single-choice previews.",
       "description_i18n": {
-        "en-US": "Ask structured clarifying questions with interactive options through the PiCode native Host API.",
-        "zh-CN": "通过 PiCode 原生插件 Host API 发起带选项的结构化澄清提问。"
+        "en-US": "Ask clear, structured questions in PiCode's native dialog, with Markdown comparisons, option bullets and single-choice previews.",
+        "zh-CN": "在 PiCode 原生问卷中提问，用 Markdown 对照表、选项要点和单选预览说明取舍。"
       },
       "category": "utilities"
     },

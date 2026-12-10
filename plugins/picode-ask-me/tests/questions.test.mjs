@@ -39,6 +39,42 @@ function ask(questions) {
 }
 
 describe("normalizeQuestions", () => {
+  it("renders optional details as one native Markdown description, not new UI fields", () => {
+    const question = "先实现哪一种？\n\n| 方案 | 离线可用 |\n| --- | --- |\n| 本地 | 是 |";
+    const preview = '```json\n{ "storage": "local" }\n```';
+    const [single] = ask([{ question, options: [
+      { label: "本地", description: " **数据留在本机** ", details: [" 断网可用 ", "需要自行备份"], preview },
+      { label: "云端", details: ["跨设备同步"] },
+    ] }]);
+    assert.deepEqual(single, { question, options: [
+      { label: "本地", description: "**数据留在本机**\n\n- 断网可用\n- 需要自行备份", preview },
+      { label: "云端", description: "- 跨设备同步" },
+    ] });
+    const [multiple] = ask([{ question, multiSelect: true, options: [
+      { label: "本地", details: ["断网可用"], preview },
+      { label: "云端" },
+    ] }]);
+    assert.deepEqual(multiple.options, [{ label: "本地", description: "- 断网可用" }, { label: "云端" }]);
+  });
+
+  it("rejects malformed detail lists instead of silently producing misleading bullets", () => {
+    for (const details of [null, "plain", [], ["1", "2", "3", "4"], [42], ["  "], ["one\ntwo"], ["one\rtwo"]]) {
+      const result = normalizeQuestions([{ question: "Which?", options: [{ label: "A", details }, { label: "B" }] }]);
+      assert.equal(result.ok, false, JSON.stringify(details));
+      assert.match(result.message, /option details/);
+    }
+  });
+
+  it("counts the Markdown separator and bullets in the native description limit", () => {
+    const build = (n) => normalizeQuestions([{ question: "Which?", options: [
+      { label: "A", description: "a".repeat(n), details: ["💡"] }, { label: "B" },
+    ] }]);
+    assert.equal(build(MAX_DESCRIPTION_LENGTH - 6).questions[0].options[0].description.length, MAX_DESCRIPTION_LENGTH);
+    const over = build(MAX_DESCRIPTION_LENGTH - 5);
+    assert.equal(over.ok, false);
+    assert.match(over.message, /description exceeds 4000/);
+  });
+
   it("keeps header, description, preview and multiSelect", () => {
     const questions = ask(twoQuestions);
     assert.equal(questions[0].header, "范围");

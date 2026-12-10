@@ -1,7 +1,7 @@
 {
   "name": "picode-ask-me",
-  "version": "0.3.0",
-  "description": "Ask the user 1-4 structured questions through the PiCode native plugin Host API (ask v2, `ask_user_question`).",
+  "version": "0.4.2",
+  "description": "Ask clear, structured questions in PiCode's native dialog, with Markdown comparisons, option bullets and single-choice previews.",
   "license": "MIT",
   "type": "module",
   "private": true,

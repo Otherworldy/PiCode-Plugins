@@ -70,6 +70,24 @@ describe("picode-ask-me native runtime", () => {
     });
   });
 
+  it("sends richer explanations on the original ask frame without changing answer keys", async () => {
+    await withRuntime(async (runtime) => {
+      const question = "保留哪些数据？";
+      runtime.send(invoke([{ question, multiSelect: true, options: [
+        { label: "日志", details: ["用于排障", "占用空间"], preview: "单选示例" }, { label: "指标" },
+      ] }]));
+      assert.deepEqual(await runtime.nextMessage(isType("ask")), { type: "ask", questions: [
+        { question, multiSelect: true, options: [
+          { label: "日志", description: "- 用于排障\n- 占用空间" }, { label: "指标" },
+        ] },
+      ] });
+      runtime.send({ type: "answer", result: { answers: { answers: { [question]: "日志, 保留三天" } } } });
+      const { text } = await runtime.nextMessage(isType("result"));
+      assert.match(text, /"保留哪些数据？"="日志, 保留三天"/);
+      assert.doesNotMatch(text, /用于排障|占用空间|单选示例/);
+    });
+  });
+
   it("returns the decline wording for a cancelled answer", async () => {
     await withRuntime(async (runtime) => {
       runtime.send(invoke([twoQuestions[0]]));

@@ -147,25 +147,24 @@
     },
     {
       "name": "picode-ask-me",
-      "version": "0.3.0",
+      "version": "0.4.2",
       "displayName": "Ask Me",
       "displayName_i18n": {
         "en-US": "Ask Me",
         "zh-CN": "结构化提问"
       },
-      "description": "Ask structured clarifying questions with interactive options through the PiCode native Host API.",
+      "description": "Ask clear, structured questions in PiCode's native dialog, with Markdown comparisons, option bullets and single-choice previews.",
       "description_i18n": {
-        "en-US": "Ask structured clarifying questions with interactive options through the PiCode native Host API.",
-        "zh-CN": "通过 PiCode 原生插件 Host API 发起带选项的结构化澄清提问。"
+        "en-US": "Ask clear, structured questions in PiCode's native dialog, with Markdown comparisons, option bullets and single-choice previews.",
+        "zh-CN": "在 PiCode 原生问卷中提问，用 Markdown 对照表、选项要点和单选预览说明取舍。"
       },
       "category": "utilities",
       "tags": [
         "picode-plugin",
         "ask",
         "ask-v2",
-        "question",
-        "clarify",
-        "native-host-api"
+        "questionnaire",
+        "markdown"
       ],
       "author": {
         "name": "PiCode",
@@ -175,8 +174,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ask-me-v0.3.0/picode-ask-me-0.3.0.zip",
-        "sha256": "eae9aee21dd2ac678262302f38425f955f2e0feb3fe14ea491686b93d1623bcf"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-ask-me-v0.4.2/picode-ask-me-0.4.2.zip",
+        "sha256": "cc6f708b4ad0c9979b9f2dabea9b42bf380e04e32e8e22b7fcfcd6aca61256c5"
       }
     },
     {

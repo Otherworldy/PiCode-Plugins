@@ -12,6 +12,7 @@ export const ASK_TOOL_NAME = "ask_user_question";
 export const MAX_QUESTIONS = 4;
 export const MIN_OPTIONS = 2;
 export const MAX_OPTIONS = 4;
+const MAX_OPTION_DETAILS = 3;
 export const MAX_HEADER_LENGTH = 16;
 /** Advertised label guidance ("1-5 words"); the hard ceiling is MAX_LABEL_LENGTH. */
 export const MAX_LABEL_GUIDE = 60;
@@ -39,10 +40,11 @@ const RESERVED_LABELS = new Set(["other", "type something.", "next", "自己输�
 
 export const ASK_TOOL_DESCRIPTION = [
   "Ask the user 1-4 structured questions with 2-4 options each when a missing decision would change what you implement.",
-  "Pass questions as function parameters (question, header, options[].label, options[].description, options[].preview, multiSelect). Do not send the questionnaire as chat text.",
+  "Pass questions as function parameters, not as chat text. Write in the user’s language and lead with the decision. Keep simple questions short; use a small Markdown comparison table or list in the question only if it helps.",
+  "Keep headers and labels plain. Put the main trade-off in the option description; optional details become bullets below it. Keep essential differences visible without opening a preview.",
   "The host renders these in its own question UI and returns the chosen answers; wait for the tool result before write/edit/bash.",
   "Set multiSelect when several answers can be valid together.",
-  "Optional options[].preview is a markdown mockup of that one option only, never the other questions or options; it is shown for single-select questions.",
+  "For a single-select option, preview may show a worked example or fenced code for that option only. Do not repeat other questions or choices there.",
   "Do not author Type something. / Other / Next - the host appends its own custom answer row.",
   "If you recommend an option, put it first and append (Recommended) to its label.",
   "Group all clarifying questions into one call. If the result says the user declined, continue without asking again.",
@@ -66,12 +68,12 @@ export const ASK_INPUT_SCHEMA = {
           question: {
             type: "string",
             maxLength: MAX_QUESTION_LENGTH,
-            description: "Complete question, ending with ?.",
+            description: "Start with one clear question. If context is necessary, add a separate Markdown paragraph, list or short comparison table.",
           },
           header: {
             type: "string",
             maxLength: MAX_HEADER_LENGTH,
-            description: "Short chip, e.g. Scope, Auth.",
+            description: "Short plain-text topic, e.g. Scope, Auth.",
           },
           multiSelect: {
             type: "boolean",
@@ -92,18 +94,25 @@ export const ASK_INPUT_SCHEMA = {
                   type: "string",
                   maxLength: MAX_LABEL_GUIDE,
                   description:
-                    "1-5 words. Append (Recommended) to the preferred option and put it first.",
+                    "Short plain-text choice (1-5 words). Put the recommended option first and append (Recommended).",
                 },
                 description: {
                   type: "string",
                   maxLength: MAX_DESCRIPTION_LENGTH,
-                  description: "What this choice means or costs.",
+                  description: "A concise explanation of this choice and its main trade-off. Markdown is supported.",
+                },
+                details: {
+                  type: "array",
+                  minItems: 1,
+                  maxItems: MAX_OPTION_DETAILS,
+                  items: { type: "string", minLength: 1, maxLength: MAX_DESCRIPTION_LENGTH, pattern: "^[^\\r\\n]+$" },
+                  description: "Optional short points shown as a list below this choice, also for multi-select. Write one point per item without a bullet marker. Description and rendered list together must fit 4000 characters.",
                 },
                 preview: {
                   type: "string",
                   maxLength: MAX_PREVIEW_LENGTH,
                   description:
-                    "Optional markdown mockup of this option only. Do not paste other questions or options into it. Ignored for multiSelect.",
+                    "Optional Markdown example of this option only, e.g. a fenced code block or sample output. Ignored for multiSelect.",
                 },
               },
             },
@@ -150,6 +159,24 @@ function optionalText(value, field) {
   if (value === undefined || value === null) return { ok: true, text: "" };
   if (typeof value !== "string") return { ok: false, message: `Error: ${field} must be a string` };
   return { ok: true, text: value.trim() };
+}
+
+// Keep display-only fields out of the wire protocol: the native control renders description as Markdown.
+function optionDescription({ description, details }) {
+  const summary = optionalText(description, "option description");
+  if (!summary.ok || details === undefined) return summary;
+  if (!Array.isArray(details) || details.length < 1 || details.length > MAX_OPTION_DETAILS) {
+    return { ok: false, message: `Error: option details must contain 1-${MAX_OPTION_DETAILS} points` };
+  }
+  const bullets = [];
+  for (const point of details) {
+    if (typeof point !== "string" || !point.trim() || /[\r\n]/.test(point)) {
+      return { ok: false, message: "Error: each entry in option details must be a non-empty single-line string" };
+    }
+    bullets.push(`- ${point.trim()}`);
+  }
+  const list = bullets.join("\n");
+  return { ok: true, text: summary.text ? `${summary.text}\n\n${list}` : list };
 }
 
 export function normalizeQuestions(input) {
@@ -218,7 +245,7 @@ export function normalizeQuestions(input) {
         return { ok: false, message: `Error: duplicate option ${JSON.stringify(label)}` };
       }
       seen.add(key);
-      const description = optionalText(raw.description, "option description");
+      const description = optionDescription(raw);
       if (!description.ok) return { ok: false, message: description.message };
       if (description.text.length > MAX_DESCRIPTION_LENGTH) {
         return {

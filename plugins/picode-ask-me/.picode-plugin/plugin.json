@@ -1,15 +1,15 @@
 {
   "name": "picode-ask-me",
-  "version": "0.3.0",
+  "version": "0.4.2",
   "displayName": "Ask Me",
   "displayNameI18n": {
     "en-US": "Ask Me",
     "zh-CN": "结构化提问"
   },
-  "description": "Ask the user structured questions through the PiCode native plugin Host API (ask v2).",
+  "description": "Ask clear, structured questions in PiCode's native dialog, with Markdown comparisons, option bullets and single-choice previews.",
   "descriptionI18n": {
-    "en-US": "Ask the user structured questions through the PiCode native plugin Host API (ask v2).",
-    "zh-CN": "通过 PiCode 原生插件 Host API 向用户提出结构化问题（ask v2）。"
+    "en-US": "Ask clear, structured questions in PiCode's native dialog, with Markdown comparisons, option bullets and single-choice previews.",
+    "zh-CN": "在 PiCode 原生问卷中提问，用 Markdown 对照表、选项要点和单选预览说明取舍。"
   },
   "author": "picode-ask-me",
   "license": "MIT",
@@ -17,9 +17,8 @@
     "picode-plugin",
     "ask",
     "ask-v2",
-    "question",
-    "clarify",
-    "native-host-api"
+    "questionnaire",
+    "markdown"
   ],
   "contributions": {
     "schemaVersion": 1,
@@ -31,7 +30,7 @@
         "entry": "src/native.mjs",
         "tool": {
           "name": "ask_user_question",
-          "description": "Ask the user 1-4 structured questions with 2-4 options each when a missing decision would change what you implement. Pass questions as function parameters (question, header, options[].label, options[].description, options[].preview, multiSelect). Do not send the questionnaire as chat text. The host renders these in its own question UI and returns the chosen answers; wait for the tool result before write/edit/bash. Set multiSelect when several answers can be valid together. Optional options[].preview is a markdown mockup of that one option only, never the other questions or options; it is shown for single-select questions. Do not author Type something. / Other / Next - the host appends its own custom answer row. If you recommend an option, put it first and append (Recommended) to its label. Group all clarifying questions into one call. If the result says the user declined, continue without asking again.",
+          "description": "Ask the user 1-4 structured questions with 2-4 options each when a missing decision would change what you implement. Pass questions as function parameters, not as chat text. Write in the user’s language and lead with the decision. Keep simple questions short; use a small Markdown comparison table or list in the question only if it helps. Keep headers and labels plain. Put the main trade-off in the option description; optional details become bullets below it. Keep essential differences visible without opening a preview. The host renders these in its own question UI and returns the chosen answers; wait for the tool result before write/edit/bash. Set multiSelect when several answers can be valid together. For a single-select option, preview may show a worked example or fenced code for that option only. Do not repeat other questions or choices there. Do not author Type something. / Other / Next - the host appends its own custom answer row. If you recommend an option, put it first and append (Recommended) to its label. Group all clarifying questions into one call. If the result says the user declined, continue without asking again.",
           "inputSchema": {
             "type": "object",
             "required": [
@@ -55,12 +54,12 @@
                     "question": {
                       "type": "string",
                       "maxLength": 4000,
-                      "description": "Complete question, ending with ?."
+                      "description": "Start with one clear question. If context is necessary, add a separate Markdown paragraph, list or short comparison table."
                     },
                     "header": {
                       "type": "string",
                       "maxLength": 16,
-                      "description": "Short chip, e.g. Scope, Auth."
+                      "description": "Short plain-text topic, e.g. Scope, Auth."
                     },
                     "multiSelect": {
                       "type": "boolean",
@@ -81,17 +80,29 @@
                           "label": {
                             "type": "string",
                             "maxLength": 60,
-                            "description": "1-5 words. Append (Recommended) to the preferred option and put it first."
+                            "description": "Short plain-text choice (1-5 words). Put the recommended option first and append (Recommended)."
                           },
                           "description": {
                             "type": "string",
                             "maxLength": 4000,
-                            "description": "What this choice means or costs."
+                            "description": "A concise explanation of this choice and its main trade-off. Markdown is supported."
+                          },
+                          "details": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 3,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 4000,
+                              "pattern": "^[^\\r\\n]+$"
+                            },
+                            "description": "Optional short points shown as a list below this choice, also for multi-select. Write one point per item without a bullet marker. Description and rendered list together must fit 4000 characters."
                           },
                           "preview": {
                             "type": "string",
                             "maxLength": 16000,
-                            "description": "Optional markdown mockup of this option only. Do not paste other questions or options into it. Ignored for multiSelect."
+                            "description": "Optional Markdown example of this option only, e.g. a fenced code block or sample output. Ignored for multiSelect."
                           }
                         }
                       }

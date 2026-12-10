@@ -18,7 +18,7 @@ https://raw.githubusercontent.com/Otherworldy/PiCode-Plugins/main/marketplace.js
 | `picode-ui-design` | UI 设计 / UI Design | Developer Tools | Build and annotate self-contained HTML UI prototypes under `designs/` in an isolated offline preview. |
 | `picode-memory` | 项目记忆 / Workspace Memory | Productivity | Persistent project-scoped memory with layered settings, automatic extraction, and diff-reviewed consolidation. |
 | `picode-process` | 后台进程 / Background Processes | Developer Tools | Run and monitor background shell processes with live log streaming and lifecycle controls. |
-| `picode-ask-me` | 结构化提问 / Ask Me | Utilities | Ask structured clarifying questions with interactive options through the PiCode native Host API. |
+| `picode-ask-me` | 结构化提问 / Ask Me | Utilities | Ask questions in the native dialog with Markdown comparisons, bulleted option details, and single-choice previews. |
 | `picode-orchestrator` | 模型编排 / Orchestrator | Productivity | Coordinate planner, executor, and review models in one session with stage-aware routing and handoff tracking. |
 | `picode-acceptance` | 需求验收单 / Acceptance Sheet | Developer Tools | Confirm expected behavior per scenario, link tests, and review observed evidence before signing off. |
 
