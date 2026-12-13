@@ -238,6 +238,28 @@ describe("picode-ui-design extension lifecycle", () => {
     assert.equal(h.latestState.get("ui-design-review")?.modeActive, false);
   });
 
+  it("filters historical hidden orders and nudges after exit in the same session", async () => {
+    const mode = { pluginId: "picode-ui-design@local", modeId: "ui-design" };
+    const h = createMockHarness({ cwd: makeWorkspace(), initialActiveMode: mode });
+    const start = await h.emit("before_agent_start", { messageType: "user" });
+    const end = await h.emit("turn_end", {
+      outcome: "completed",
+      message: { role: "assistant", content: [{ type: "text", text: "Sketch" }] },
+    });
+    const user = { role: "user", content: "Continue" };
+    const other = { role: "custom", customType: "other", display: false, content: "Keep" };
+    const visible = { role: "custom", ...start.message, display: true };
+    const messages = Object.freeze([
+      user, { role: "custom", ...start.message }, other, { role: "custom", ...end.entries[0] }, visible,
+    ]);
+    assert.equal(await h.emit("context", { messages }), undefined);
+    h.setHostMode(null);
+    await h.emit("before_agent_start", { messageType: "user" });
+    assert.deepEqual((await h.emit("context", { messages })).messages, [user, other, visible]);
+    h.setHostMode(mode);
+    assert.equal(await h.emit("context", { messages }), undefined);
+  });
+
   it("auto-continues at most NUDGE_LIMIT=1 time when HTML or submit is missing, and stops after limit", async () => {
     const cwd = makeWorkspace();
     const h = createMockHarness({
@@ -492,6 +514,7 @@ describe("picode-ui-design extension lifecycle", () => {
     assert.equal(h.settledHolds.length, 1);
     assert.equal(h.sentMessages.length, 1);
     assert.match(h.sentMessages[0], /Move CTA button to header/);
+    assert.doesNotMatch(h.sentMessages[0], /Stay in UI Design Mode|ui_design_submit/);
 
     // Submit v2
     writeFileSync(

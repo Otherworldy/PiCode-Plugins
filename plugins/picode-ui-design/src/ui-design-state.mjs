@@ -413,7 +413,7 @@ export function buildUiDesignChangesMessage(state, feedback, annotationCount = 0
   const target = state.filePath ? `\`${state.filePath}\`` : "the prototype entry page under `designs/`";
   const lines = [
     `Changes requested on UI design${state.title ? ` "${state.title}"` : ""}${countSuffix}.`,
-    `Stay in UI Design Mode and update the prototype files under \`designs/\` (entry: ${target}), keeping every asset local and offline. Do not implement product code. Call \`ui_design_submit\` when the revision is ready for the next review.`,
+    `Prototype entry: ${target}.`,
     "",
     cleaned || "Please revise the UI prototype.",
   ];

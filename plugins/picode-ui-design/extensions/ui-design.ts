@@ -341,6 +341,15 @@ export function createUiDesignExtension() {
     pi.on?.("session_start", restoreBranch);
     pi.on?.("session_tree", restoreBranch);
 
+    // Hidden turn orders and nudges persist in session history after mode exit.
+    pi.on?.("context", (event: any) => {
+      if (isModeActive()) return;
+      const messages = event.messages.filter((message: any) =>
+        !(message.role === "custom" && message.customType === UI_DESIGN_ENTRY_TYPE && message.display === false),
+      );
+      if (messages.length !== event.messages.length) return { messages };
+    });
+
     pi.on?.("before_agent_start", (event: any, ctx: any) => {
       submittedThisTurn = false;
       restoreFromContext(ctx, false);
