@@ -1,17 +1,12 @@
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { ORCHESTRATOR_MODEL, ORCHESTRATOR_PROVIDER, booleanSettings, isThoughtLevel, numericSettings, parseConfiguration, sameModel } from "../src/config.mjs";
-import { loadProfiles } from "../src/profiles.mjs";
+import { readConfiguration, writeConfiguration } from "../src/store.mjs";
 
 const orchestrator = { providerId: ORCHESTRATOR_PROVIDER, modelId: ORCHESTRATOR_MODEL };
 const roles = ["planner", "executor", "review", "fallback"];
+const roleNames = { planner: "Planner", executor: "Executor", review: "Review", fallback: "备用模型" };
 const defaultThought = "default";
-
-function readSavedConfiguration(selected) {
-  if (!sameModel(selected, orchestrator)) return null;
-  try { return parseConfiguration(JSON.parse(selected.options?.pluginConfiguration ?? "null")); }
-  catch { return null; }
-}
 
 function modelChoices(frozenModels) {
   const choices = new Map();
@@ -24,21 +19,7 @@ function modelChoices(frozenModels) {
   return choices;
 }
 
-function availableProfiles(choices) {
-  const { presets, defaultName } = loadProfiles();
-  const catalog = [...choices.values()];
-  for (const [name, config] of presets) {
-    const supported = roles.every((role) => {
-      const selection = config[role];
-      return !selection || catalog.some(({ model, levels }) => sameModel(model, selection) &&
-        (!selection.reasoningLevel || levels.has(selection.reasoningLevel)));
-    });
-    if (!supported) presets.delete(name);
-  }
-  return { presets, defaultName };
-}
-
-function readForm(choices, saved, selected, presets) {
+function readForm(choices, saved, selected) {
   const modelOptions = [];
   const thoughtOptions = {};
   for (const [value, { model, levels }] of choices) {
@@ -49,11 +30,6 @@ function readForm(choices, saved, selected, presets) {
     ] : [];
   }
   const defaults = {
-    preset: "*",
-    presetOptions: [
-      { value: "*", label: "使用表单 · Use form" },
-      ...[...presets.keys()].map((name) => ({ value: name, label: name })),
-    ],
     fallbackIndex: "none",
     fallbackOptions: [{ value: "none", label: "无 · None" }, ...modelOptions],
     alwaysOrchestrateOptions: [
@@ -73,18 +49,52 @@ function readForm(choices, saved, selected, presets) {
       return { value, label: value };
     });
   }
+
+  const issues = [];
+  const current = selected && selected.providerId !== ORCHESTRATOR_PROVIDER && selected.providerId && selected.modelId
+    ? { ...selected, reasoningLevel: selected.options?.reasoningLevel }
+    : undefined;
   for (const role of roles) {
-    const selection = saved?.[role] ?? (role === "planner" && selected && {
-      ...selected, reasoningLevel: selected.options?.reasoningLevel,
-    });
+    const configured = saved?.[role];
+    const selection = configured ?? (role === "planner" ? current : undefined);
+    if (!selection) continue;
+    let found;
     for (const [index, { model, levels }] of choices) {
       if (!sameModel(model, selection)) continue;
-      defaults[`${role}Index`] = index;
-      if (levels.has(selection.reasoningLevel)) defaults[`${role}Thought`] = selection.reasoningLevel;
+      found = { index, levels };
       break;
     }
+    if (!found) {
+      if (configured) {
+        issues.push({ role, providerId: selection.providerId, modelId: selection.modelId, reason: "missing" });
+        if (role === "fallback") defaults.fallbackIndex = undefined;
+      }
+      continue;
+    }
+    defaults[`${role}Index`] = found.index;
+    if (found.levels.size === 0) {
+      if (configured && selection.reasoningLevel !== undefined) {
+        issues.push({ role, providerId: selection.providerId, modelId: selection.modelId,
+          reasoningLevel: selection.reasoningLevel, reason: "level" });
+      }
+    } else if (selection.reasoningLevel !== undefined) {
+      if (found.levels.has(selection.reasoningLevel)) defaults[`${role}Thought`] = selection.reasoningLevel;
+      else if (configured) {
+        issues.push({ role, providerId: selection.providerId, modelId: selection.modelId,
+          reasoningLevel: selection.reasoningLevel, reason: "level" });
+      }
+    }
   }
-  return { modelOptions, thoughtOptions, insufficientModels: choices.size === 0, ...defaults };
+  const notice = issues.map(({ role, providerId, modelId, reasoningLevel, reason }) =>
+    `${roleNames[role]} ${providerId}/${modelId}` +
+    (reason === "level" ? ` 不支持思考等级 ${reasoningLevel}` : " 不在当前可用目录中")).join("；");
+  return {
+    modelOptions, thoughtOptions, insufficientModels: choices.size === 0,
+    hasIssue: issues.length > 0,
+    notice: issues.length ? `以下配置模型当前不可用：${notice}。原配置在保存前保持不变，请重新选择。` : "",
+    issues,
+    ...defaults,
+  };
 }
 
 function readRole(choices, params, role) {
@@ -96,7 +106,7 @@ function readRole(choices, params, role) {
   const choice = choices.get(index);
   if (!choice || (requestedThought === defaultThought && choice.levels.size === 0) ||
       (thought !== undefined && !choice.levels.has(thought))) {
-    throw Error(`请为 ${role} 选择可用的模型和思考等级。`);
+    throw Error(`请为 ${roleNames[role]} 选择可用的模型和思考等级。`);
   }
   const { providerId, modelId } = choice.model;
   return { providerId, modelId, ...(thought !== undefined ? { reasoningLevel: thought } : {}) };
@@ -118,34 +128,84 @@ function readSettings(params) {
   return settings;
 }
 
-function readConfiguration(choices, saved, params) {
-  if (params?.preset !== undefined && params.preset !== "*") {
-    const config = availableProfiles(choices).presets.get(params.preset);
-    if (!config) throw Error("预设不存在或包含不可用的模型或思考等级。");
-    return config;
+// A saved role whose model or level disappeared must be chosen again. A
+// different model or an explicit level resolves the issue; inherited defaults
+// do not silently rewrite the shared configuration.
+function requireReselection(choices, saved, params) {
+  if (!saved) return;
+  for (const role of ["planner", "executor", "review"]) {
+    const selection = saved[role];
+    if (!selection) continue;
+    const choice = choices.get(params?.[`${role}Index`]);
+    if (!choice) {
+      throw Error(`${roleNames[role]} 原模型 ${selection.providerId}/${selection.modelId} 已不可用，请重新选择。`);
+    }
+    if (!sameModel(choice.model, selection)) continue;
+    const requested = params?.[`${role}Thought`];
+    if (selection.reasoningLevel && !choice.levels.has(selection.reasoningLevel) &&
+        (requested === undefined || requested === defaultThought)) {
+      throw Error(`${roleNames[role]} 模型 ${selection.providerId}/${selection.modelId} 不支持原思考等级 ${selection.reasoningLevel}，请重新选择思考等级。`);
+    }
   }
-  const planner = readRole(choices, params, "planner");
-  const executor = readRole(choices, params, "executor");
-  const review = readRole(choices, params, "review");
-  const fallback = readRole(choices, params, "fallback");
+  const fallback = saved.fallback;
+  if (!fallback) return;
+  const index = params?.fallbackIndex;
+  if (index === undefined || index === "none") return;
+  const choice = choices.get(index);
+  if (!choice) {
+    throw Error(`备用模型原模型 ${fallback.providerId}/${fallback.modelId} 已不可用，请重新选择。`);
+  }
+  const requested = params?.fallbackThought;
+  if (sameModel(choice.model, fallback) && fallback.reasoningLevel && !choice.levels.has(fallback.reasoningLevel) &&
+      (requested === undefined || requested === defaultThought)) {
+    throw Error(`备用模型 ${fallback.providerId}/${fallback.modelId} 不支持原思考等级 ${fallback.reasoningLevel}，请重新选择思考等级。`);
+  }
+}
+
+// The form sends every default, but callers may omit an unchanged thought
+// level. Keep the saved level for a role whose model did not change.
+function withSavedLevels(choices, saved, params) {
+  if (!saved) return params;
+  const next = { ...params };
+  for (const role of roles) {
+    const selection = saved[role];
+    if (!selection || next[`${role}Thought`] !== undefined) continue;
+    const index = next[`${role}Index`];
+    if (index === undefined || index === "none") continue;
+    const choice = choices.get(index);
+    if (!choice || !sameModel(choice.model, selection) || !selection.reasoningLevel) continue;
+    next[`${role}Thought`] = selection.reasoningLevel;
+  }
+  return next;
+}
+
+function buildConfiguration(choices, saved, params) {
+  requireReselection(choices, saved, params);
+  const merged = withSavedLevels(choices, saved, params);
+  const planner = readRole(choices, merged, "planner");
+  const executor = readRole(choices, merged, "executor");
+  const review = readRole(choices, merged, "review");
+  const fallback = readRole(choices, merged, "fallback");
   if (!review && saved) throw Error("请选择可用的验收模型。");
-  return parseConfiguration({ version: 1, planner, executor, review: review ?? planner, fallback, ...readSettings(params) });
+  const configuration = parseConfiguration({
+    version: 1, planner, executor, review: review ?? planner, fallback, ...readSettings(merged),
+  });
+  if (!configuration) throw Error("Orchestrator 模型配置无效。");
+  return configuration;
 }
 
 export function runModelMenuAction(action, input) {
   const { selected, models } = input?.frozenContext?.modelMenu ?? {};
   const choices = modelChoices(models);
-  const saved = readSavedConfiguration(selected);
   if (action === "read-orchestrator-config") {
-    const { presets, defaultName } = availableProfiles(choices);
-    return readForm(choices, saved ?? presets.get(defaultName), selected, presets);
+    return readForm(choices, readConfiguration(), selected);
   }
   if (action !== "confirm-orchestrator") throw Error("未知的 Orchestrator 操作。");
 
-  const configuration = readConfiguration(choices, saved, input?.params);
-  if (!configuration) throw Error("Orchestrator 模型配置无效。");
+  const configuration = buildConfiguration(choices, readConfiguration(), input?.params);
   const serialized = JSON.stringify(configuration);
   if (serialized.length > 4096) throw Error("配置超出宿主 4096 字符限制，请缩短模型标识或移除备用模型。");
+  writeConfiguration(configuration);
   return { kind: "selectModel", ...orchestrator, configuration: serialized };
 }
 

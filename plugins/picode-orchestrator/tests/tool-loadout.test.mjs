@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
 import register from "../extensions/orchestrator.mjs";
+
+const home = mkdtempSync(join(process.platform === "win32" ? "D:/tmp" : tmpdir(), "orchestrator-loadout-"));
+process.env.USERPROFILE = process.env.HOME = home;
+after(() => rmSync(home, { recursive: true, force: true }));
+const { clearConfiguration, writeConfiguration } = await import("../src/store.mjs");
 
 const forward = "handoff_to_executor";
 const back = "handoff_to_planner";
@@ -10,10 +18,10 @@ function fixture() {
   const model = { provider: "picode-orchestrator", id: "orchestrator" };
   const selection = { providerId: "offline", modelId: "fixture" };
   const physical = { provider: "offline", id: "fixture" };
+  clearConfiguration();
+  writeConfiguration({ version: 1, planner: selection, executor: selection, review: selection, alwaysOrchestrate: true });
   const ctx = { model, signal: new AbortController().signal, modelRegistry: { find: () => physical, getAvailable: () => [physical] },
-    sessionManager: { getBranch: () => [{ type: "custom", customType: "picode.model-configuration", data: {
-      providerId: model.provider, modelId: model.id, configuration: JSON.stringify({ version: 1, planner: selection, executor: selection }),
-    } }] } };
+    sessionManager: { getBranch: () => [] } };
   const s = { active: ["read", "outline"], mode: null };
   register({
     gui: { getActiveMode: () => s.mode, publishState() {} },

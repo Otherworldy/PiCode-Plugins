@@ -1,36 +1,63 @@
 import { isDeepStrictEqual } from "node:util";
 import { TO_EXECUTOR } from "./policy.mjs";
-import { CONFIG_ENTRY, ORCHESTRATOR_MODEL, ORCHESTRATOR_PROVIDER, parseConfiguration, resolvePhysicalModel, sameModel } from "./config.mjs";
+import { ORCHESTRATOR_MODEL, ORCHESTRATOR_PROVIDER, resolvePhysicalModel, sameModel } from "./config.mjs";
 import { validSavedPlan } from "./plan.mjs";
-import { loadDefaultConfiguration, loadProfiles } from "./profiles.mjs";
+import { readConfiguration } from "./store.mjs";
 
 export const CHECKPOINT = "picode-orchestrator.checkpoint.v1";
 export const roleOf = phase => phase === "execute" ? "executor" : phase === "review" ? "review" : "planner";
 const level = selection => selection.reasoningLevel ?? "medium";
 
-export function configurationFor(ctx, preset) {
-  if (preset) return loadProfiles().presets.get(preset) ?? null;
-  const entry = ctx.sessionManager.getBranch().findLast(item => item.type === "custom" &&
-    item.customType === CONFIG_ENTRY && item.data?.providerId === ORCHESTRATOR_PROVIDER && item.data.modelId === ORCHESTRATOR_MODEL);
-  if (!entry) return loadDefaultConfiguration();
-  try { return parseConfiguration(JSON.parse(entry.data.configuration)); }
-  catch { return null; }
+// The shared user-level configuration is the only source. A session's model
+// selection decides whether orchestration is used, not which roles are used.
+export function configurationFor() {
+  return readConfiguration();
 }
 
 export function sameRoles({ planner, executor, review, alwaysOrchestrate }) {
   return !alwaysOrchestrate && [executor, review].every(s => sameModel(s, planner) && level(s) === level(planner));
 }
 
-export function resolveRole(registry, config, role, fallback = false) {
-  const selection = config[role];
-  if (!fallback || !config.fallback) {
-    try {
-      return { model: resolvePhysicalModel(registry, selection), thinkingLevel: level(selection) };
-    } catch (error) {
-      if (!config.fallback) throw error;
+export function resolveRole(registry, config, role, retryFallback = false) {
+  const selection = retryFallback && config.fallback ? config.fallback : config[role];
+  return { model: resolvePhysicalModel(registry, selection), thinkingLevel: level(selection) };
+}
+
+const ROLE_NAMES = { planner: "Planner", executor: "Executor", review: "Review", fallback: "备用模型" };
+
+function supportsThinkingLevel(model, thinkingLevel) {
+  if (thinkingLevel === "off") return true;
+  if (model.reasoning === false) return false;
+  const map = model.thinkingLevelMap;
+  if (map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, thinkingLevel)) {
+    return map[thinkingLevel] !== null;
+  }
+  return thinkingLevel !== "xhigh" && thinkingLevel !== "max";
+}
+
+export function configurationIssues(registry, config) {
+  const issues = [];
+  const available = registry?.getAvailable?.() ?? [];
+  for (const role of ["planner", "executor", "review", "fallback"]) {
+    const selection = config?.[role];
+    if (!selection) continue;
+    const model = registry?.find?.(selection.providerId, selection.modelId);
+    const listed = available.some(candidate => candidate.provider === selection.providerId && candidate.id === selection.modelId);
+    if (!model || model.api === "pi-virtual" || !listed) {
+      issues.push({ role, providerId: selection.providerId, modelId: selection.modelId, reason: "missing" });
+    } else if (selection.reasoningLevel && !supportsThinkingLevel(model, selection.reasoningLevel)) {
+      issues.push({ role, providerId: selection.providerId, modelId: selection.modelId,
+        reasoningLevel: selection.reasoningLevel, reason: "level" });
     }
   }
-  return { model: resolvePhysicalModel(registry, config.fallback), thinkingLevel: level(config.fallback) };
+  return issues;
+}
+
+export function configurationProblem(issues) {
+  const details = issues.map(({ role, providerId, modelId, reasoningLevel, reason }) =>
+    `${ROLE_NAMES[role] ?? role} 模型 ${providerId}/${modelId}` +
+    (reason === "level" ? ` 不支持思考等级 ${reasoningLevel}` : " 不在当前可用目录中"));
+  return `Orchestrator 配置不可用：${details.join("；")}。请在模型弹窗重新选择并保存；原配置在保存前保持不变。`;
 }
 
 export function snapshot(ctx, config, workflow, evidence) {

@@ -15,6 +15,9 @@ const { createDelegateProvider } = await host(`${pi}/model-delegate.ts`);
 const { PluginGuiHub } = await host(`${pi}/plugin-gui-hub.ts`);
 const { ModelRuntime } = await host("node_modules/@earendil-works/pi-coding-agent/dist/index.js");
 const { InMemoryCredentialStore } = await host("node_modules/@earendil-works/pi-ai/dist/index.js");
+const home = await mkdtemp(join(process.env.PICODE_TEST_TMP ?? (process.platform === "win32" ? "D:/tmp" : tmpdir()), "orchestrator-host-home-"));
+process.env.HOME = process.env.USERPROFILE = home;
+const { writeConfiguration } = await import("../src/store.mjs");
 const root = await mkdtemp(join(process.env.PICODE_TEST_TMP ?? (process.platform === "win32" ? "D:/tmp" : tmpdir()), "picode-orchestrator-"));
 const agentDir = join(root, "agent");
 await mkdir(agentDir);
@@ -145,6 +148,7 @@ try {
           executor: { ...model("executor"), reasoningLevel: "low" },
           ...(id === "a" ? { review: { ...model("review"), reasoningLevel: "medium" } } : {}),
         };
+    writeConfiguration(configuration);
     const result = await session.bridge.admitSend({ text, commandId: text, clientId: "offline", delivery: "startNow", streaming: false,
       modelSelection: { providerId: "picode-orchestrator", modelId: "orchestrator", pluginConfiguration: JSON.stringify(configuration) },
     });
@@ -166,7 +170,8 @@ try {
       assert.deepEqual(ordinary(tools), executor.filter((name) => readOnly.has(name) || name === "bash" || name === "powershell"));
     }
   };
-  await Promise.all([start(sessions[0], "a"), start(sessions[1], "b")]);
+  await start(sessions[0], "a");
+  await start(sessions[1], "b");
   assert.deepEqual(Object.fromEntries(thinkingByModel), {
     "planner-a": ["max"], "planner-b": ["high", "high", "high"], executor: ["low", "low"], review: ["medium", "medium"],
   });
@@ -185,6 +190,7 @@ try {
     review: { ...oneModel, reasoningLevel: "low" },
   });
   const send = async (text, modelSelection) => {
+    if (modelSelection?.pluginConfiguration) writeConfiguration(JSON.parse(modelSelection.pluginConfiguration));
     assert.equal((await session.bridge.admitSend({
       text, commandId: text, clientId: "offline", delivery: "startNow", streaming: false, modelSelection,
     })).kind, "prompt");
@@ -243,4 +249,5 @@ try {
   await Promise.all(sessions.map((session) => session.dispose()));
   hub.dispose();
   await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  await rm(home, { recursive: true, force: true, maxRetries: 3 });
 }

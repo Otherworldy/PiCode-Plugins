@@ -253,8 +253,8 @@ export async function checkHostBoundaries({ session, send, scenarios, hub }) {
   assert.deepEqual(ignored[4].tools, ["decide_progress"]);
   assert.ok(ignored[5].tools.includes("write"));
   assert.ok(ignored[5].messages.some(m => m.toolCallId === "one-more" && m.isError));
-  await routeCase("missing-primary", { planner: model("absent", "high"), fallback: roles.review },
-    [[text("Fallback answer.")]], ["review"]);
+  // A configured model missing from the catalog blocks the run before any
+  // provider request; runtime tests cover that notice and reselection path.
   await routeCase("retry-fallback", { fallback: roles.review },
     [[{ type: "error", error: "503 Service Unavailable" }], [text("Fallback after retry.")]], ["planner-a", "review"]);
   const solo = await routeCase("solo", { planner: roles.executor, review: roles.executor },

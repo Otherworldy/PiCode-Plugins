@@ -22,10 +22,10 @@ ENTRIES = (
     "src/evidence.mjs",
     "src/plan.mjs",
     "src/policy.mjs",
-    "src/profiles.mjs",
     "src/progress.mjs",
     "src/runtime.mjs",
     "src/shell-observations.mjs",
+    "src/store.mjs",
     "src/verification-tool.mjs",
     "src/workflow.mjs",
 )

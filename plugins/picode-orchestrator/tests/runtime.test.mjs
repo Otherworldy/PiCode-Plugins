@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
 import register from "../extensions/orchestrator.mjs";
 import { createWorkflow } from "../src/workflow.mjs";
 import { canCall, guideKind, projectTools } from "../src/policy.mjs";
 import { createEvidence } from "../src/evidence.mjs";
-import { CHECKPOINT, account, formatMetrics, newMetrics, resolveRole, resumePoint, sameRoles, snapshot } from "../src/runtime.mjs";
+import { CHECKPOINT, account, configurationIssues, configurationProblem, formatMetrics, newMetrics,
+  resolveRole, resumePoint, sameRoles, snapshot } from "../src/runtime.mjs";
+
+const home = mkdtempSync(join(process.platform === "win32" ? "D:/tmp" : tmpdir(), "orchestrator-runtime-"));
+process.env.USERPROFILE = process.env.HOME = home;
+after(() => rmSync(home, { recursive: true, force: true }));
+const { clearConfiguration, readConfiguration, writeConfiguration } = await import("../src/store.mjs");
 
 const planner = { providerId: "demo", modelId: "big" };
 const executor = { providerId: "demo", modelId: "small" };
@@ -121,35 +130,73 @@ test("resume is branch, workspace, session and configuration scoped and refuses 
   assert.equal(resumePoint(ctx, config), null);
 });
 
-test("headless extension registers and routes using the configured fallback", () => {
-  const handlers = {}, active = new Set(), signal = new AbortController().signal;
-  const physical = { provider: "demo", id: "small" };
-  const modelRegistry = { find: (_, id) => id === physical.id ? physical : undefined, getAvailable: () => [physical] };
+test("headless extension uses the shared configuration and ignores session copies", () => {
+  const handlers = {}, active = new Set(), notices = [], signal = new AbortController().signal;
+  const big = { provider: "demo", id: "big", thinkingLevelMap: { high: "high" } };
+  const small = { provider: "demo", id: "small", thinkingLevelMap: { low: "low" } };
+  const modelRegistry = {
+    find: (provider, id) => [big, small].find(model => model.provider === provider && model.id === id),
+    getAvailable: () => [big, small],
+  };
   const model = { provider: "picode-orchestrator", id: "orchestrator" };
+  const shared = { version: 1, planner: { providerId: "demo", modelId: "big", reasoningLevel: "high" },
+    executor: { providerId: "demo", modelId: "small", reasoningLevel: "low" },
+    review: { providerId: "demo", modelId: "big", reasoningLevel: "high" } };
+  clearConfiguration();
+  writeConfiguration(shared);
+  const other = { ...shared, planner: { providerId: "demo", modelId: "small", reasoningLevel: "low" } };
   const ctx = { signal, model, modelRegistry, sessionManager: { getBranch: () => [
-    { type: "custom", customType: "picode.model-configuration", data: { providerId: model.provider, modelId: model.id, configuration: JSON.stringify(config) } },
+    { type: "custom", customType: "picode.model-configuration", data: { providerId: model.provider, modelId: model.id, configuration: JSON.stringify(other) } },
   ] } };
   let route;
   register({
     on: (name, handler) => { handlers[name] = handler; },
     registerTool() {}, registerVirtualModel: m => { route = m.route; },
+    sendMessage: ({ content }) => notices.push(content),
     getActiveTools: () => [...active], setActiveTools: names => { active.clear(); names.forEach(t => active.add(t)); },
   });
   handlers.before_agent_start({}, ctx);
   handlers.agent_start({}, ctx);
-  assert.equal(route({ signal, reason: "initial" }, ctx).model, physical);
+  assert.deepEqual(route({ signal, reason: "initial" }, ctx), { model: big, thinkingLevel: "high" });
   assert.equal(active.has("handoff_to_executor"), true);
-  assert.throws(() => resolveRole(modelRegistry, { ...config, fallback: undefined }, "planner"));
+  assert.throws(() => resolveRole(modelRegistry, { ...shared, planner: { providerId: "demo", modelId: "missing" } }, "planner"));
+  assert.deepEqual(resolveRole(modelRegistry, { ...shared, planner: { providerId: "demo", modelId: "missing" },
+    fallback: { providerId: "demo", modelId: "small", reasoningLevel: "low" } }, "planner", true).model, small);
+  assert.deepEqual(configurationIssues(modelRegistry, { ...shared, executor: { providerId: "demo", modelId: "missing" } }),
+    [{ role: "executor", providerId: "demo", modelId: "missing", reason: "missing" }]);
+  assert.deepEqual(configurationIssues(modelRegistry, { ...shared, review: { providerId: "demo", modelId: "missing" } }),
+    [{ role: "review", providerId: "demo", modelId: "missing", reason: "missing" }]);
+  assert.deepEqual(configurationIssues(modelRegistry, { ...shared, planner: { providerId: "demo", modelId: "small", reasoningLevel: "max" } }),
+    [{ role: "planner", providerId: "demo", modelId: "small", reasoningLevel: "max", reason: "level" }]);
+  assert.deepEqual(configurationIssues(modelRegistry, { ...shared, fallback: { providerId: "demo", modelId: "missing" } }),
+    [{ role: "fallback", providerId: "demo", modelId: "missing", reason: "missing" }]);
+  assert.match(configurationProblem([{ role: "planner", providerId: "demo", modelId: "small", reasoningLevel: "max", reason: "level" }]),
+    /Planner 模型 demo\/small 不支持思考等级 max/);
   handlers.agent_settled({ aborted: true }, ctx);
   assert.equal(active.size, 0);
+
+  writeConfiguration({ ...shared, fallback: { providerId: "demo", modelId: "missing" } });
+  handlers.before_agent_start({}, ctx);
+  assert.match(notices.at(-1), /备用模型.*demo\/missing 不在当前可用目录中/);
+  assert.throws(() => route({ signal, reason: "initial" }, ctx), /没有活动的编排/);
+  assert.equal(active.size, 0);
+  assert.deepEqual(readConfiguration(), { ...shared, fallback: { providerId: "demo", modelId: "missing" } });
 });
 
 test("resume cannot create a checkpoint from nothing and repeated stats keep the same branch", async () => {
   const handlers = {}, commands = {}, notices = [], signal = new AbortController().signal;
   const model = { provider: "picode-orchestrator", id: "orchestrator" };
+  const big = { provider: "demo", id: "big" };
+  const small = { provider: "demo", id: "small" };
+  const modelRegistry = {
+    find: (provider, id) => [big, small].find(candidate => candidate.provider === provider && candidate.id === id),
+    getAvailable: () => [big, small],
+  };
+  clearConfiguration();
+  writeConfiguration(config);
   const branch = [{ id: "selection", type: "custom", customType: "picode.model-configuration",
-    data: { providerId: model.provider, modelId: model.id, configuration: JSON.stringify(config) } }];
-  const ctx = { signal, model, sessionManager: { getBranch: () => branch, getLeafId: () => branch.at(-1).id } };
+    data: { providerId: model.provider, modelId: model.id, configuration: JSON.stringify({ ...config, executor: big }) } }];
+  const ctx = { signal, model, modelRegistry, sessionManager: { getBranch: () => branch, getLeafId: () => branch.at(-1).id } };
   let route;
   register({
     on: (name, handler) => { handlers[name] = handler; },

@@ -19,7 +19,7 @@ function run(args, input) {
 
 try {
   const model = { providerId: "fixture", modelId: "fixture" };
-  run([resolve("src/profiles.mjs"), "save", "offline", "-"], JSON.stringify({
+  run([resolve("src/store.mjs"), "set", "-"], JSON.stringify({
     version: 1, planner: model, executor: model, review: model, alwaysOrchestrate: true,
   }));
   writeFileSync(fixture, `
@@ -50,9 +50,9 @@ export default function(pi) {
 `);
   const output = run([join(sdk, "pi-coding-agent/dist/cli.js"), "--offline", "--no-session", "-e", fixture,
     "-e", resolve("extensions/orchestrator.mjs"), "--model", "picode-orchestrator/orchestrator",
-    "--orchestrator-profile", "offline", "-p", "Explain this fixture."]);
+    "-p", "Explain this fixture."]);
   assert.match(output, /CLI-PLANNER-OK/);
-  console.log("PASS: headless CLI profile selection, read-only planning and direct answer");
+  console.log("PASS: headless CLI shared configuration, read-only planning and direct answer");
 } finally {
   rmSync(home, { recursive: true, force: true, maxRetries: 3 });
 }

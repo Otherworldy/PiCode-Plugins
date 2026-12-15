@@ -5,8 +5,8 @@ import { createEvidence } from "../src/evidence.mjs";
 import { createProgress, checkpointMessages, DECIDE, reportsConflict } from "../src/progress.mjs";
 import { createVerificationTool } from "../src/verification-tool.mjs";
 import { OWNED, RUN, TO_EXECUTOR, TO_PLANNER, VERIFY, canCall, guideKind, projectTools, reviewCommands, stageTools } from "../src/policy.mjs";
-import { CHECKPOINT, account, configurationFor, formatMetrics, newMetrics, resolveRole,
-  resumePoint, roleOf, sameRoles, snapshot } from "../src/runtime.mjs";
+import { CHECKPOINT, account, configurationFor, configurationIssues, configurationProblem, formatMetrics,
+  newMetrics, resolveRole, resumePoint, roleOf, sameRoles, snapshot } from "../src/runtime.mjs";
 
 // The catalog is shared, but the session that registered the most recent route
 // might not own the request. Never use that session's state for an active run.
@@ -37,7 +37,6 @@ export default function orchestrator(pi) {
   let progress = createProgress(), planConflict = false;
   const retryFallback = new Set();
   let lastLeaf;
-  const preset = () => pi.getFlag?.("orchestrator-profile");
   const inPlanMode = () => gui?.getActiveMode?.()?.modeId === "plan";
   const publish = () => gui?.publishState?.("orchestrator-activity", {
     phase: paused ? "paused" : workflow.phase, records: workflow.records, metrics,
@@ -73,7 +72,6 @@ export default function orchestrator(pi) {
     setStageTools();
   }
 
-  pi.registerFlag?.("orchestrator-profile", { type: "string", description: "Named Orchestrator preset (select picode-orchestrator/orchestrator)" });
   pi.registerCommand?.("orchestrator-stats", { description: "查看当前分支的最近一次编排用量", handler: async (_args, ctx) => {
     const sameBranch = lastLeaf && ctx.sessionManager.getBranch().some(entry => entry.id === lastLeaf);
     notice(formatMetrics(configuration || sameBranch ? metrics : null));
@@ -86,8 +84,10 @@ export default function orchestrator(pi) {
       const direct = request.reason === "direct";
       if (!run && !direct) throw Error("没有活动的编排。若上次任务已暂停，请在原会话发送“恢复编排”。");
       if (direct && request.previous) return { model: request.previous.model, thinkingLevel: request.previous.thinkingLevel ?? "medium" };
-      const config = run?.configuration ?? configurationFor(ctx, preset());
-      if (!config) throw Error("请先从模型菜单配置 Orchestrator 或指定有效预设。");
+      const config = run?.configuration ?? configurationFor();
+      if (!config) throw Error("请先从模型弹窗配置 Orchestrator。");
+      const issues = configurationIssues(ctx.modelRegistry, config);
+      if (issues.length) throw Error(configurationProblem(issues));
       const phase = direct ? "plan" : run.getPhase();
       if (run?.invalidResume && phase !== "paused") throw Error("当前分支没有与工作区和模型配置匹配的未完成编排。");
       if (phase === "blocked") throw Error("Orchestrator 已暂停，请检查最近的交接记录。");
@@ -123,8 +123,17 @@ export default function orchestrator(pi) {
   pi.on("before_agent_start", (event, ctx) => {
     workflow.stop();
     paused = false;
-    configuration = isOrchestratorModel(ctx.model) ? configurationFor(ctx, preset()) : undefined;
+    configuration = isOrchestratorModel(ctx.model) ? configurationFor() : undefined;
     if (!configuration) { setStageTools(); return; }
+    // Route revalidates with its own context; do not block here when a host
+    // omits the registry from the start event.
+    const issues = ctx.modelRegistry ? configurationIssues(ctx.modelRegistry, configuration) : [];
+    if (issues.length) {
+      notice(configurationProblem(issues));
+      configuration = undefined;
+      setStageTools();
+      return;
+    }
     retryFallback.clear();
     metrics = newMetrics();
     turnStarted = undefined;

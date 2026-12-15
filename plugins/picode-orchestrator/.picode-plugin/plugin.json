@@ -1,6 +1,6 @@
 {
   "name": "picode-orchestrator",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "displayName": "Orchestrator",
   "displayNameI18n": {
     "zh-CN": "模型编排",
@@ -45,7 +45,7 @@
         "id": "open-orchestrator-config",
         "kind": "ui",
         "version": 1,
-        "slot": "session.composer.modelMenu",
+        "slot": "session.composer.modelPopup",
         "scope": "workspace",
         "title": "Orchestrator 模式",
         "titleI18n": {
@@ -115,21 +115,19 @@
               "type": "text",
               "text": {
                 "$i18n": {
-                  "zh-CN": "选择预设将在确认时覆盖下方所有设置。手动配置时，首次留空验收模型可继承规划模型。",
-                  "en-US": "A named preset overrides all fields below on confirmation. On first setup, leave Review empty to inherit Planner."
+                  "zh-CN": "此配置保存在当前用户目录，由本机所有会话共用。确认后保存；取消不写入；进行中的任务沿用启动时的配置。",
+                  "en-US": "Saved in your user directory and shared by every session on this host. Confirming writes it; cancelling does not. Runs in progress keep the configuration they started with."
                 }
               }
             },
             {
+              "type": "text",
+              "when": { "$bind": "$state.hasIssue" },
+              "text": { "$bind": "$state.notice" }
+            },
+            {
               "type": "form",
               "fields": [
-                {
-                  "type": "select",
-                  "id": "preset",
-                  "title": { "$i18n": { "zh-CN": "预设", "en-US": "Preset" } },
-                  "options": { "$bind": "$state.presetOptions" },
-                  "defaultValue": { "$bind": "$state.preset" }
-                },
                 {
                   "type": "select",
                   "id": "plannerIndex",
@@ -227,7 +225,7 @@
                 }
               ],
               "submitAction": "confirm-orchestrator",
-              "submitTitle": { "$i18n": { "zh-CN": "在此会话启用", "en-US": "Enable for this session" } },
+              "submitTitle": { "$i18n": { "zh-CN": "保存并在此会话启用", "en-US": "Save and enable for this session" } },
               "cancelTitle": { "$i18n": { "zh-CN": "取消", "en-US": "Cancel" } }
             }
           ]
