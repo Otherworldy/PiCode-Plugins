@@ -21,6 +21,7 @@ https://raw.githubusercontent.com/Otherworldy/PiCode-Plugins/main/marketplace.js
 | `picode-ask-me` | 结构化提问 / Ask Me | Utilities | Ask questions in the native dialog with Markdown comparisons, bulleted option details, and single-choice previews. |
 | `picode-orchestrator` | 模型编排 / Orchestrator | Productivity | Coordinate planner, executor, and review models in one session with stage-aware routing and handoff tracking. |
 | `picode-acceptance` | 需求验收单 / Acceptance Sheet | Developer Tools | Confirm expected behavior per scenario, link tests, and review observed evidence before signing off. |
+| `picode-session-recall` | 会话回溯 / Session Recall | Productivity | Read earlier conversation text that context compaction removed from the current session branch. |
 
 ## Local Packaging & Verification
 

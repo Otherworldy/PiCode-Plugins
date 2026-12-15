@@ -1,6 +1,6 @@
 {
   "name": "picode-plugins-official",
-  "description": "Official PiCode native plugins marketplace: Plan Mode, UI Design, Workspace Memory, Background Processes, Ask Me, Orchestrator, and Acceptance Sheet.",
+  "description": "Official PiCode native plugins marketplace: Plan Mode, UI Design, Workspace Memory, Background Processes, Ask Me, Orchestrator, Acceptance Sheet, and Session Recall.",
   "featured": [
     "picode-plan",
     "picode-ui-design",
@@ -8,7 +8,8 @@
     "picode-process",
     "picode-ask-me",
     "picode-orchestrator",
-    "picode-acceptance"
+    "picode-acceptance",
+    "picode-session-recall"
   ],
   "plugins": [
     {
@@ -240,6 +241,40 @@
         "type": "zip",
         "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-acceptance-v0.3.2/picode-acceptance-0.3.2.zip",
         "sha256": "345aefa42be8857a58869368c86d78c537016e2e8d8d247c0c655d606d29953a"
+      }
+    },
+    {
+      "name": "picode-session-recall",
+      "version": "0.1.0",
+      "displayName": "Session recall",
+      "displayName_i18n": {
+        "en-US": "Session recall",
+        "zh-CN": "会话回溯"
+      },
+      "description": "Read earlier conversation text that context compaction removed from the current session branch.",
+      "description_i18n": {
+        "en-US": "Read earlier conversation text that context compaction removed from the current session branch.",
+        "zh-CN": "按需读取当前会话分支中被上下文压缩省略的早期对话原文。"
+      },
+      "category": "productivity",
+      "tags": [
+        "picode-plugin",
+        "session",
+        "history",
+        "compaction",
+        "recall",
+        "pi-extension"
+      ],
+      "author": {
+        "name": "PiCode",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins"
+      },
+      "homepage": "https://github.com/Otherworldy/PiCode-Plugins/tree/main/plugins/picode-session-recall",
+      "source": {
+        "source": "url",
+        "type": "zip",
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-session-recall-v0.1.0/picode-session-recall-0.1.0.zip",
+        "sha256": "abb0ae41ac6d6a318d21fd873b08a0519bc3c3b4d8ba48ddd41274f79ca5bc3a"
       }
     }
   ]

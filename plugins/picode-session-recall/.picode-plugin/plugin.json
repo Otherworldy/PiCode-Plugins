@@ -1,0 +1,36 @@
+{
+  "name": "picode-session-recall",
+  "version": "0.1.0",
+  "displayName": "Session recall",
+  "displayNameI18n": {
+    "en-US": "Session recall",
+    "zh-CN": "会话回溯"
+  },
+  "description": "Read earlier conversation text that context compaction removed from the current session branch.",
+  "descriptionI18n": {
+    "en-US": "Read earlier conversation text that context compaction removed from the current session branch.",
+    "zh-CN": "按需读取当前会话分支中被上下文压缩省略的早期对话原文。"
+  },
+  "author": "picode-session-recall",
+  "license": "MIT",
+  "keywords": [
+    "picode-plugin",
+    "session",
+    "history",
+    "compaction",
+    "recall",
+    "pi-extension"
+  ],
+  "piExtensions": [
+    "extensions/recall.ts"
+  ],
+  "toolLabels": {
+    "session_recall": {
+      "title": "Session recall",
+      "titleI18n": {
+        "en-US": "Session recall",
+        "zh-CN": "会话回溯"
+      }
+    }
+  }
+}
