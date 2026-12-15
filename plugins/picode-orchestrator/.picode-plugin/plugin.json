@@ -1,6 +1,6 @@
 {
   "name": "picode-orchestrator",
-  "version": "0.1.2",
+  "version": "0.2.4",
   "displayName": "Orchestrator",
   "displayNameI18n": {
     "zh-CN": "模型编排",
@@ -115,8 +115,8 @@
               "type": "text",
               "text": {
                 "$i18n": {
-                  "zh-CN": "为三个阶段选择模型和思考等级。验收模型可留空并继承规划模型。",
-                  "en-US": "Choose a model and thought level for each stage. Leave Review empty to inherit Planner."
+                  "zh-CN": "选择预设将在确认时覆盖下方所有设置。手动配置时，首次留空验收模型可继承规划模型。",
+                  "en-US": "A named preset overrides all fields below on confirmation. On first setup, leave Review empty to inherit Planner."
                 }
               }
             },
@@ -125,12 +125,18 @@
               "fields": [
                 {
                   "type": "select",
+                  "id": "preset",
+                  "title": { "$i18n": { "zh-CN": "预设", "en-US": "Preset" } },
+                  "options": { "$bind": "$state.presetOptions" },
+                  "defaultValue": { "$bind": "$state.preset" }
+                },
+                {
+                  "type": "select",
                   "id": "plannerIndex",
                   "title": { "$i18n": { "zh-CN": "Planner · 规划", "en-US": "Planner · Plan" } },
                   "placeholder": { "$i18n": { "zh-CN": "选择规划模型", "en-US": "Choose a planning model" } },
                   "options": { "$bind": "$state.modelOptions" },
-                  "defaultValue": { "$bind": "$state.plannerIndex" },
-                  "required": true
+                  "defaultValue": { "$bind": "$state.plannerIndex" }
                 },
                 {
                   "type": "select",
@@ -147,8 +153,7 @@
                   "title": { "$i18n": { "zh-CN": "Executor · 实施", "en-US": "Executor · Implement" } },
                   "placeholder": { "$i18n": { "zh-CN": "选择实施模型", "en-US": "Choose an implementation model" } },
                   "options": { "$bind": "$state.modelOptions" },
-                  "defaultValue": { "$bind": "$state.executorIndex" },
-                  "required": true
+                  "defaultValue": { "$bind": "$state.executorIndex" }
                 },
                 {
                   "type": "select",
@@ -175,6 +180,50 @@
                   "optionsBy": "reviewIndex",
                   "options": { "$bind": "$state.thoughtOptions" },
                   "defaultValue": { "$bind": "$state.reviewThought" }
+                },
+                {
+                  "type": "select",
+                  "id": "fallbackIndex",
+                  "title": { "$i18n": { "zh-CN": "备用模型", "en-US": "Fallback model" } },
+                  "options": { "$bind": "$state.fallbackOptions" },
+                  "defaultValue": { "$bind": "$state.fallbackIndex" }
+                },
+                {
+                  "type": "select",
+                  "id": "fallbackThought",
+                  "title": { "$i18n": { "zh-CN": "备用模型思考等级", "en-US": "Fallback thought level" } },
+                  "placeholder": { "$i18n": { "zh-CN": "使用模型默认", "en-US": "Use model default" } },
+                  "optionsBy": "fallbackIndex",
+                  "options": { "$bind": "$state.thoughtOptions" },
+                  "defaultValue": { "$bind": "$state.fallbackThought" }
+                },
+                {
+                  "type": "select",
+                  "id": "checkpointInterval",
+                  "title": { "$i18n": { "zh-CN": "检查点间隔", "en-US": "Checkpoint interval" } },
+                  "options": { "$bind": "$state.checkpointIntervalOptions" },
+                  "defaultValue": { "$bind": "$state.checkpointInterval" }
+                },
+                {
+                  "type": "select",
+                  "id": "maxRevisions",
+                  "title": { "$i18n": { "zh-CN": "最多修订次数", "en-US": "Maximum revisions" } },
+                  "options": { "$bind": "$state.maxRevisionsOptions" },
+                  "defaultValue": { "$bind": "$state.maxRevisions" }
+                },
+                {
+                  "type": "select",
+                  "id": "alwaysOrchestrate",
+                  "title": { "$i18n": { "zh-CN": "模型和思考等级相同时", "en-US": "When all models and thought levels match" } },
+                  "options": { "$bind": "$state.alwaysOrchestrateOptions" },
+                  "defaultValue": { "$bind": "$state.alwaysOrchestrate" }
+                },
+                {
+                  "type": "select",
+                  "id": "dynamicThinking",
+                  "title": { "$i18n": { "zh-CN": "动态思考", "en-US": "Dynamic thinking" } },
+                  "options": { "$bind": "$state.dynamicThinkingOptions" },
+                  "defaultValue": { "$bind": "$state.dynamicThinking" }
                 }
               ],
               "submitAction": "confirm-orchestrator",
@@ -182,144 +231,6 @@
               "cancelTitle": { "$i18n": { "zh-CN": "取消", "en-US": "Cancel" } }
             }
           ]
-        }
-      },
-      {
-        "id": "orchestrator-capsule",
-        "kind": "ui",
-        "version": 1,
-        "slot": "session.capsule.section",
-        "scope": "session",
-        "surfaceId": "orchestrator-activity",
-        "renderer": "native",
-        "title": "Orchestrator",
-        "titleI18n": {
-          "en-US": "Orchestrator",
-          "zh-CN": "模型编排"
-        },
-        "icon": "workflow",
-        "capabilities": [],
-        "view": {
-          "type": "collapsible",
-          "variant": "section",
-          "defaultOpen": false,
-          "when": {
-            "$bind": "visible",
-            "fallback": false
-          },
-          "header": {
-            "type": "row",
-            "justify": "between",
-            "align": "center",
-            "gap": "xs",
-            "children": [
-              {
-                "type": "text",
-                "text": "Orchestrator",
-                "size": "base"
-              },
-              {
-                "type": "text",
-                "text": {
-                  "$i18n": {
-                    "en-US": "{valueEn}",
-                    "zh-CN": "{valueZh}"
-                  },
-                  "params": {
-                    "valueEn": {
-                      "$bind": "headlineEn"
-                    },
-                    "valueZh": {
-                      "$bind": "headlineZh"
-                    }
-                  }
-                },
-                "size": "sm",
-                "tone": "subtle"
-              }
-            ]
-          },
-          "body": {
-            "type": "column",
-            "gap": "xs",
-            "children": [
-              {
-                "type": "text",
-                "text": {
-                  "$i18n": {
-                    "en-US": "{valueEn}",
-                    "zh-CN": "{valueZh}"
-                  },
-                  "params": {
-                    "valueEn": {
-                      "$bind": "evidenceEn"
-                    },
-                    "valueZh": {
-                      "$bind": "evidenceZh"
-                    }
-                  }
-                },
-                "size": "sm"
-              },
-              {
-                "type": "list",
-                "each": {
-                  "$bind": "roles",
-                  "fallback": []
-                },
-                "template": {
-                  "type": "text",
-                  "size": "sm",
-                  "text": {
-                    "$i18n": {
-                      "en-US": "{role}: {routes} routes ({retries} retries), {completed} completed, {failed} failed, {truncated} truncated, {aborted} aborted, {routeErrors} route errors · {seconds}s",
-                      "zh-CN": "{role}：路由 {routes}（重试 {retries}），完成 {completed}、失败 {failed}、截断 {truncated}、取消 {aborted}、路由错误 {routeErrors} · {seconds} 秒"
-                    },
-                    "params": {
-                      "role": {
-                        "$bind": "$item.role"
-                      },
-                      "routes": {
-                        "$bind": "$item.routes"
-                      },
-                      "retries": {
-                        "$bind": "$item.retries"
-                      },
-                      "completed": {
-                        "$bind": "$item.completed"
-                      },
-                      "failed": {
-                        "$bind": "$item.failed"
-                      },
-                      "truncated": {
-                        "$bind": "$item.truncated"
-                      },
-                      "aborted": {
-                        "$bind": "$item.aborted"
-                      },
-                      "routeErrors": {
-                        "$bind": "$item.routeErrors"
-                      },
-                      "seconds": {
-                        "$bind": "$item.seconds"
-                      }
-                    }
-                  }
-                }
-              },
-              {
-                "type": "text",
-                "text": {
-                  "$i18n": {
-                    "en-US": "Stage time includes tools and waits. Routes are not billed requests.",
-                    "zh-CN": "阶段耗时含工具执行和等待；路由次数不等于供应商扣费次数。"
-                  }
-                },
-                "size": "sm",
-                "tone": "subtle"
-              }
-            ]
-          }
         }
       }
     ]

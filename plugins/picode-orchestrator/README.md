@@ -1,36 +1,78 @@
-# picode-orchestrator
+# PiCode Orchestrator
 
-PiCode native plugin that runs one session on three cooperating models:
+在 Composer 模型菜单打开 Orchestrator，选择规划、实施和验收模型。各角色可以使用同一个模型并独立选择思考等级。配置随会话分支保存，切换分支后按该分支的配置启动。打开或取消表单不写入配置。运行期间的配置按请求信号固定。
 
-- **Planner** (`extensions/orchestrator.mjs` + `src/workflow.mjs`): plans and inspects read-only, then hands off with goal, plan, verification, and escalation conditions. In-flight guidance stays with the current role; a new task starts with Planner.
-- **Executor**: implements the handed-off plan. Failed verification returns to Planner even without explicit blockers. If Executor replies in prose, Review receives that work note in the shared context.
-- **Review**: verifies the evidence and gives the final response, or sends revisions to Executor. An empty response does not count as acceptance.
+## 配置
 
-Routing is driven by the session's frozen model catalogue, which the plugin reads per run and binds to the originating run signal. Bypass requests (e.g. compaction) reuse the latest successful response.
+- 表单使用冻结模型目录。换模型后重算档位，确认时重新校验模型索引与档位。未指定档位时使用 Pi 的 `medium`，最终由 Pi 按模型能力限制。
+- 首次留空 Review 时复制 Planner。已保存的 Review 失效后必须重新选择。旧版 v1 未保存 Review 时继承 Planner，缺省思考等级沿用规划与验收 high、实施 off。
+- 三个角色的提供方、模型和配置档位全部相同时，默认以单模型执行并自验，省去单独的规划和验收请求。此时首轮具有普通执行权限。需要独立只读规划时选“始终分阶段”。仅部分角色相同或档位不同仍分阶段。
+- 动态思考默认关闭。开启后，轻量进度检查、强制交接和验收登记后的最终汇报会把 `medium` 及更高档位降到 `low`。已选更低档位时保持原值。完整规划、一般执行和验收审查沿用所选档位，宿主按模型能力调整。
+- 备用模型可选。主模型从可用目录消失时使用备用模型。宿主报告 429、5xx、限流或过载且启动重试时，本轮该角色改用备用模型。插件不自行重放请求。配置备用提供方意味着相关上下文也可能发送给它。
+- 检查间隔为 4–40 个执行工具批次，默认 12。返工上限为 1–12 次，默认 3。正常检查、用户改动及其后续交接单独计数，每次运行最多 128 次阶段切换。
 
-Entering Plan mode suspends orchestration for the rest of the run. Only the two handoff tools are managed; other plugins keep control of their own tools.
+## 运行规则
 
-## Verification and activity
+1. Planner 直接回答不需变更的问答、解释和审查。简单改动交接短计划，复杂改动先检查代码，写明目标、步骤、验证和升级条件。规划只开放读取、检索和澄清工具。
+2. Executor 按计划实施。验证成功后优先用 `handoff_to_planner` 报告完成或阻塞。到达检查间隔时若验证通过，下一轮只开放交接工具。报告完成且无阻塞进入 Review，未显式交接的正文作为工作笔记。遇到计划矛盾时用 `plan_conflict` 明确回交。插件还会识别执行器正文中部分明确报告计划矛盾的中英文措辞，暂停同批修改并交回规划。此检查不保证识别所有语义冲突。
+3. 同一项验证两次失败，即使中间有读取或编辑，也会回到 Planner。识别常见的 `cd 目录 && node --test 2>&1 | tail -40` 形式，忽略输出截取行数，保留目录和测试目标。检查退出状态、Node 测试汇总和明确错误标志。管道输出只用于识别失败和提示进度，通过计数不能清除已登记的失败。同批有改动时不能靠并行测试清除旧失败。其他复杂 Shell 脚本不作通用解析。连续两个工具批次出错时，执行阶段回到规划，规划或验收阶段暂停。
+4. Review 可读文件、使用固定验证命令并要求返工，不能直接改文件。命令清单在 `src/policy.mjs`，包括 `npm test`、`node --test` 等，不接受附加 shell 语句或任意参数。测试脚本本身使用宿主权限，可能生成文件，这一限制不提供系统级沙箱。
+5. 验收必须单独调用 `record_verification`。通过时需提供说明和本轮有效证据编号，例如 `E1`。写入或其他可能修改状态的工具使先前及同批证据失效。未解决的测试失败阻止通过。无法验证时用 `unverified` 标明原因，最终答复说明限制。该状态只表示答复可结算。插件只能核对工具结果与证据引用，测试是否充分仍需模型判断。验收后仍需正常结束且有可见正文。缺少验收或正文时纠正一次，再失败则暂停。
+6. 运行中单独发送“继续”保留当前阶段，“进度如何？”汇报阶段与批次。其他补充要求保守地回到 Planner，优先于同批的旧交接。已经执行的工具不会回滚。进入 `/plan` 后本次运行的编排保持挂起，直到下一次发送。普通工具仅在请求投影和调用时按阶段限制，不重写历史或恢复其他插件收起的工具。
 
-The existing handoff tools still accept legacy plans. Planner can add short, observable checks, for example:
+## 计划继承与验收清单
+
+- 分阶段模式下，`handoff_to_executor` 用 `constraints` 列出持续有效的约束，用 `checks` 列出计划中的固定检查。两项均为数组，没有新增条目时传空数组。每项检查填写 `command`、`required`，可用 `directory` 指定相对子目录。合并后最多保留 32 条约束，每条最多 512 个字符，约束正文合计最多 8192 个字符。检查最多 12 项。规划及验收时显示当前用量，超限会拒绝整次更新，不会裁掉旧约束。
+- 单独提交的规划交接参数有误时，本阶段允许两次纠正，第三次拒绝后暂停。普通工具故障和测试失败仍按原规则处理。
+- 新需求触发重规划时，Planner 会看到此前观察到的工作进度。只有 Planner 在此时能通过 `supersededConstraints`、`supersededChecks` 精确指定已被新需求替代的旧项。未指定的条目自动继承，Review 要求返工也不能清空它们。交接实际生效后才更新清单。
+- 例如，满减从单次改为可叠加时，Planner 可以替换“只减一次”，保留“应付金额不得为负”。检查项示例为 `{"command":"node --test","directory":"cart","required":true}`。根目录测试或读取源码不能代替该项，缺失子目录证据时应交给 Executor 补验。
+- `passed` 必须引用覆盖每个必查项的有效证据。可选项可以不执行，已知失败仍会阻止通过。不能完成时登记 `unverified` 并说明原因。插件不会自动从自由文本提取所有要求，也不会主动执行清单中的命令。自然语言约束是否完整、是否满足仍由模型判断。
+
+## 验证与交接
+
+- 优先单独调用 `run_verification`，例如 `{"command":"node --test","directory":"cart"}`。Executor 可传工作区内的相对子目录，使用正斜杠。Review 必须省略目录。命令沿用 Review 白名单，Planner 无此工具。
+- 使用宿主的 Bash 权限与取消机制，超时 120 秒，返回退出码及最多 16 Ki 个字符的输出尾部。宿主未开放 Bash 时不提供该工具。无退出码、执行出错或 Node 明确显示 0 个测试时不能作为通过证据。
+- 直接验证与同目录等价的 Bash 测试共享失败记录。修复后应在原目录运行相同检查，取得真实成功结果。带重定向、管道和退出码打印的部分 Node 命令可提取辅助摘要，不能凭此登记通过。仅识别少量简单只读命令，例如 `pwd`、`ls -la`、`git status --short`。其他未知命令按可能修改工作区处理。
+- 未观察到新的文件编辑时，同一项可靠检查在两个批次通过，或同一组 Shell 测试在三个批次显示成功，会提前要求交接。辅助计数可能跨过其他 Shell 操作，只用于触发检查。交接轮仅开放 `handoff_to_planner`。未交接则进入一次轻量检查，完成仍须验收。单模型模式直接进入轻量检查。新需求优先，正常检查不消耗返工次数。
+
+## 进度检查与上下文
+
+- 到达检查间隔或执行器报告有效里程碑后，Planner 只接收系统与用户消息、限长计划和进度摘要。摘要包含最近成功编辑的路径、验证结果及其适用范围。写入或验证后清除操作前的工作备注。仅修改 Markdown 或 reStructuredText 文档时保留此前测试摘要并标记为历史结果，修改源代码后清除旧摘要。所有写入都会使旧验收证据失效。此时仅开放 `decide_progress`，一次选择继续执行、进入验收或重新规划。无有效决定时保守地回到实施。新需求优先进入完整规划。
+- 继续执行或验收时仍可查看完整工具记录。插件在同次运行内提示大幅重叠的读取请求，文件可能改变后重新计算。支持增量工具声明的提供方可复用共同的请求前缀，实际缓存命中率取决于提供方。
+- 交接阶段消息直接引用已接受的工具参数，避免重复写入摘要。实施后的 Planner 通过工具交给 Review，不生成最终交付报告。Review 登记验收时只保留工具调用，待验收生效后再汇报。插件会在消息结算时清理提前生成的规划正文，已流式显示的片段仍可能短暂可见。初次纯问答可直接结束。
+
+## 恢复、统计与预设
+
+在原会话分支中单独发送 **恢复编排** 或 `@orchestrator resume`。仅在工作区、会话与配置相符且有未完成检查点时恢复。Planner 会核对上次计划、进度和当前文件，再决定后续工作。旧证据不会自动通过验收。恢复保留已生效的约束与检查清单、未解决的验证失败、已用的返工与交接次数。暂停会保留尚未完成的需求变更。读取 0.2.3 的暂停记录时，如果同一分支中有交接被拒绝，且紧邻的重规划检查点与暂停检查点除阶段和变更标记外完全一致，恢复时补回待处理的变更标记。不会重放被拒绝的工具调用。缺少清单的旧检查点由 Planner 根据旧计划补充。正常新任务不会续跑旧任务。
+
+支持扩展命令的宿主中使用 `/orchestrator-stats` 查看当前运行或此会话内最近一次运行的分角色请求数、错误、耗时、输入输出、推理 Token、缓存与费用。推理量按提供方上报值单列，未上报时标为未知，不重复计入输出量或费用。费用来自 SDK 返回的模型及工具用量，可能是目录估价。缺少费用时标注未知。统计不含独立压缩请求，重启后不保留。宿主可读取 `orchestrator-activity`。
+
+命名预设只保存在用户目录 `~/.picode/orchestrator.json`。使用实际提供方和模型 ID 编写 `config.json`，不要写入密钥。例如
 
 ```json
-{"checks":[{"id":"V1","expect":"Fixture tests exit successfully","action":{"tool":"bash","arguments":{"command":"npm test"},"assertSuccess":true}},{"id":"V2","expect":"All 24 people are individually visible"}]}
+{
+  "version": 1,
+  "planner": { "providerId": "example", "modelId": "large", "reasoningLevel": "high" },
+  "executor": { "providerId": "example", "modelId": "fast" },
+  "review": { "providerId": "example", "modelId": "large" },
+  "checkpointInterval": 12,
+  "maxRevisions": 3,
+  "alwaysOrchestrate": false,
+  "dynamicThinking": false
+}
 ```
 
-Executor may cite real tool results in the existing return: `"results":[{"id":"V2","verdict":"supported","refs":["<actual screenshot toolCallId>"]}]`. Review inspects the cited observation. A successful file read or screenshot by itself is not a passing test. Missing, stale or unrelated evidence cannot certify a declared action. A revised plan starts a fresh evidence set; a finished run may still have unverified items.
-
-With checks, a repeated failure of the same verification returns to Planner; different optional probes do not. Without checks the existing two-batch recovery still applies. The session capsule shows the handoff cause, evidence totals and **route attempts** per role (including visible retries). Stage time includes tools and waiting. Neither route counts nor elapsed time measure provider charges.
-
-## Configuration
-
-The `session.composer.modelMenu` entry opens a native dialog (`runner/model-menu.mjs`) with a model and thought level per stage. The Review stage inherits the submitted Planner when left empty. Configuration is stored on the session branch as a v1 record; legacy records without `review` inherit Planner, and configurations without explicit levels fall back to `high` for Planner/Review and `off` for Executor when supported.
-
-## Development
-
-```bash
-npm test
-npm run pack
+```sh
+node src/profiles.mjs save daily config.json
+node src/profiles.mjs default daily
+node src/profiles.mjs list
+node src/profiles.mjs show daily
 ```
 
-The release gate also loads the packed plugin and runs `tests/host-offline.mjs` against a pinned PiCode checkout with local fake providers. From a prepared host checkout, set `PICODE_HOST_ROOT` to its absolute path and run `pnpm --filter @picode/pi-host exec tsx <absolute-path-to-host-offline.mjs>`. Keep the sibling `picode-plan` plugin available for the mode-switch test.
+`clear-default` 取消默认，`delete daily` 删除预设。默认预设为新配置预填表单，已确认的分支配置优先。选择命名预设后确认时整套应用，不和下方字段混用。不可用的预设不列入表单。预设变更不改写历史分支。
+
+原生 Pi CLI 从插件根目录加载扩展，使用指定预设或省略预设参数使用已配置的默认值。
+
+```sh
+pi -e ./extensions/orchestrator.mjs --model picode-orchestrator/orchestrator --orchestrator-profile daily -p "分析当前项目"
+```

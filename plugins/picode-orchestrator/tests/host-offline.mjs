@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { checkHostBoundaries } from "./host-boundaries.mjs";
+import { checkHostBoundaries, unverified } from "./host-boundaries.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Run through the ZCode checkout's tsx loader; only the fake providers are ever contacted.
-const hostRoot = resolve(process.env.PICODE_HOST_ROOT ?? "../ZCode");
+const hostRoot = resolve(process.env.PICODE_HOST_ROOT ?? "../../ZCode");
 const host = async (path) => import(pathToFileURL(join(hostRoot, path)).href);
 const pi = "apps/picode-cli/packages/pi-host/src";
 const { createSdkSessionFactory } = await host(`${pi}/session-factory.ts`);
@@ -23,17 +23,15 @@ const sessions = [];
 const transcripts = new Map();
 const thinkingByModel = new Map();
 const scenarios = new Map();
+const handoffs = (tools) => tools.filter((name) => name.startsWith("handoff_to_"));
+const ordinary = (tools) => tools.filter((name) => !name.startsWith("handoff_to_") && name !== "record_verification" && name !== "run_verification").sort();
+const readOnly = new Set(["read", "grep", "find", "ls", "outline", "one_search", "get_search_content", "source_check", "ask_user_question"]);
+const standard = ["plan", "complete", "verify", "final"];
+const recoveryRun = ["plan", "fail", "fail", "wrong-direction", "replan", "verification-failed", "recheck", "complete", "verify", "final"];
+const longRun = ["plan", ...Array(12).fill("read"), "resume-1", ...Array(12).fill("read"), "resume-2",
+  ...Array(6).fill("read"), "complete", "verify", "final"];
 const pluginRoot = process.env.PICODE_TEST_PLUGIN_DIR ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const entryPath = join(pluginRoot, "extensions", "orchestrator.mjs");
-const { parsePluginUiContribution } = await host("apps/picode-cli/packages/plugin-sdk/src/native-ui/parse.ts");
-const manifest = JSON.parse(await readFile(join(pluginRoot, ".picode-plugin/plugin.json"), "utf8"));
-const capsule = manifest.contributions.entries.find(e => e.slot === "session.capsule.section");
-assert.equal(capsule?.surfaceId, "orchestrator-activity");
-const parsed = parsePluginUiContribution({ raw: capsule, declaredVersion: 1, hostVersion: 1 });
-assert.ok(parsed.contribution, JSON.stringify(parsed.issues));
-const isolationCases = new Set(["task-a", "task-b", "task-same-model", "task-after-rewind"]);
-const readState = session => hub.readSurfaceSnapshot({ pluginId: "picode-orchestrator@offline", surfaceId: "orchestrator-activity",
-  workspaceKey: session.cwd, sessionId: session.sessionId }).state;
 const credentials = new InMemoryCredentialStore();
 const modelRuntime = await ModelRuntime.create({ credentials, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
 
@@ -48,46 +46,62 @@ try {
       const transcript = transcripts.get(key) ?? [];
       transcripts.set(key, transcript);
       transcript.push({ modelId, users, tools: tools.map((tool) => tool.name) });
+      const script = key === "task-long-execution" ? longRun : key === "task-verification-failed" ? recoveryRun
+        : key === "task-normal-model" ? ["normal"] : standard;
+      const action = script[transcript.length - 1];
+      if (action?.startsWith("resume-") && script === longRun) {
+        assert.deepEqual(transcript.at(-1).tools, ["decide_progress"]);
+        assert.ok(messages.some(m => JSON.stringify(m.content)?.includes("observedEdits")));
+        assert.ok(!messages.some(m => m.role === "toolResult"), "no file output in the checkpoint request");
+      } else if (script === longRun && script[transcript.length - 2] === "read") {
+        const id = `step-${transcript.length - 1}`;
+        assert.ok(messages.some((m) => m.role === "toolResult" && m.toolCallId === id && !m.isError), id);
+      }
       if (scenarios.has(key)) {
         yield* await scenarios.get(key)({ modelId, thought: thoughtRequests.at(-1), messages, tools: transcript.at(-1).tools });
-      } else if (transcript.length === 1) {
-        yield { type: "tool_call", id: "plan", name: "handoff_to_executor", arguments: { goal: key, plan: "Implement fixture change", verification: "Run the fixture test", escalateWhen: "Fixture fails", requireReview: true,
-          ...((isolationCases.has(key) || key === "task-long-execution") && { checks: [{ id: "V1", expect: "Fixture contains the expected text", action: { tool: "read", arguments: { path: "fixture.txt" } } }] }) } };
-      } else if (key === "task-verification-failed" && transcript.length <= 3) {
+      } else if (action === "normal") {
+        yield { type: "text", text: "Normal model response." };
+      } else if (action?.startsWith("resume-")) {
+        yield { type: "tool_call", id: action, name: "decide_progress", arguments: { action: "continue", summary: "Continue reading" } };
+      } else if (action === "plan") {
+        yield { type: "tool_call", id: action, name: "handoff_to_executor", arguments: { constraints: [], checks: [], goal: key, plan: "Implement fixture change", verification: "Run the fixture test", escalateWhen: "Fixture fails", requireReview: true } };
+      } else if (action === "fail") {
         yield { type: "tool_call", id: `failed-${transcript.length}`, name: "read", arguments: { path: "missing-verification-fixture.txt" } };
-      } else if (key === "task-verification-failed" && transcript.length === 4) {
+      } else if (action === "wrong-direction") {
         const recovery = messages.find(({ content }) => JSON.stringify(content)?.includes("Control has already returned to you"));
         assert.match(JSON.stringify(recovery?.content) ?? "", /handoff_to_executor/);
         yield { type: "tool_call", id: "wrong-direction", name: "handoff_to_planner", arguments: {
           reason: "verification_failed", summary: "Already back with Planner", changedFiles: [],
         } };
-      } else if (key === "task-verification-failed" && transcript.length === 5) {
+      } else if (action === "replan") {
         assert.ok(messages.some(({ role, toolCallId, isError }) => role === "toolResult" && toolCallId === "wrong-direction" && isError));
         yield { type: "tool_call", id: "replan", name: "handoff_to_executor", arguments: {
-          goal: key, plan: "Recheck the verification assumptions", verification: "Confirm the fixture counts", escalateWhen: "Counts differ", requireReview: true,
+          constraints: [], checks: [], goal: key, plan: "Recheck the verification assumptions", verification: "Confirm the fixture counts", escalateWhen: "Counts differ", requireReview: true,
         } };
-      } else if (key === "task-verification-failed" && transcript.length === 6) {
+      } else if (action === "verification-failed") {
         yield { type: "tool_call", id: "verification-failed", name: "handoff_to_planner", arguments: {
           reason: "verification_failed", changedFiles: ["portal/index.html"],
           summary: "The grid renders four people per box.", blockers: ["The test expects every person to appear as a chip."],
         } };
-      } else if (key === "task-verification-failed" && transcript.length === 7) {
+      } else if (action === "recheck") {
         assert.ok(messages.some(({ role, toolCallId, isError, content }) => role === "toolResult" &&
           toolCallId === "verification-failed" && !isError && JSON.stringify(content)?.includes("交接已登记")));
         assert.ok(messages.some(({ content }) => JSON.stringify(content)?.includes("Reason: verification_failed")));
         yield { type: "tool_call", id: "recheck", name: "handoff_to_executor", arguments: {
-          goal: key, plan: "Check that the remaining count appears as +N", verification: "Read fixture.txt", escalateWhen: "Count differs", requireReview: true,
+          constraints: [], checks: [], goal: key, plan: "Check that the remaining count appears as +N", verification: "Read fixture.txt", escalateWhen: "Count differs", requireReview: true,
         } };
-      } else if (key === "task-verification-failed" && transcript.length === 8) {
-        yield { type: "tool_call", id: "verified", name: "handoff_to_planner", arguments: { reason: "completed", summary: "Fixture tests passed", changedFiles: [] } };
-      } else if (key === "task-long-execution" && transcript.length <= 31) {
+      } else if (action === "read") {
         yield { type: "tool_call", id: `step-${transcript.length}`, name: "read", arguments: { path: "fixture.txt" } };
-      } else if (transcript.length === (key === "task-long-execution" ? 32 : 2)) {
-        if (key === "task-a" || key === "task-same-model") yield { type: "tool_call", id: "scoped-proof", name: "read", arguments: { path: "fixture.txt" } };
-        yield { type: "tool_call", id: "review", name: "handoff_to_planner", arguments: { reason: "completed", summary: "Fixture tests passed", changedFiles: [],
-          ...((isolationCases.has(key) || key === "task-long-execution") && { results: [{ id: "V1", verdict: "supported", refs: [key === "task-long-execution" ? "step-31" : "scoped-proof"] }] }) } };
+      } else if (action === "complete") {
+        yield { type: "tool_call", id: "review", name: "handoff_to_planner", arguments: { reason: "completed", summary: "Fixture checked", changedFiles: [] } };
+      } else if (action === "verify") {
+        yield unverified;
+      } else if (action === "final") {
+        const verdict = messages.findLast((m) => m.role === "toolResult" && m.toolCallId === unverified.id);
+        assert.ok(verdict && !verdict.isError, key);
+        yield { type: "text", text: unverified.arguments.summary };
       } else {
-        yield { type: "text", text: "Verified the fixture." };
+        assert.fail(`${key} exceeded ${script.length} requests`);
       }
       yield { type: "done" };
     } });
@@ -117,7 +131,6 @@ try {
   for (const id of ["a", "b", "c"]) {
     const workspacePath = join(root, id);
     await mkdir(workspacePath);
-    await writeFile(join(workspacePath, "fixture.txt"), "fixture\n");
     sessions.push(await registry.create({ workspacePath }));
   }
   const start = async (session, id) => {
@@ -138,38 +151,35 @@ try {
     assert.equal(result.kind, "prompt");
     await session.waitTurn();
     assert.equal(session.getCurrentModelSelection()?.modelId, "orchestrator");
+    assert.equal(session.readSessionTree().find(({ leaf }) => leaf)?.preview, unverified.arguments.summary);
     const requests = transcripts.get(text) ?? [];
-    assert.deepEqual(requests.map((request) => request.modelId), [planner.modelId, "executor", id === "b" ? planner.modelId : "review"]);
+    const reviewer = id === "b" ? planner.modelId : "review";
+    assert.deepEqual(requests.map((request) => request.modelId), [planner.modelId, "executor", reviewer, reviewer]);
     assert.ok(requests.every((request) => request.users.includes(text)));
-    assert.ok(requests[0].tools.includes("handoff_to_executor"));
-    assert.ok(!requests[0].tools.includes("handoff_to_planner"));
-    assert.ok(requests[0].tools.includes("write"));
-    assert.ok(requests[1].tools.includes("handoff_to_planner"));
-    assert.ok(!requests[1].tools.includes("handoff_to_executor"));
-    assert.ok(requests[1].tools.includes("write"));
-    assert.ok(requests[2].tools.includes("handoff_to_executor"));
-    assert.ok(!requests[2].tools.includes("handoff_to_planner"));
-    assert.ok(requests[2].tools.includes("write"));
-    const ordinaryTools = requests.map(({ tools }) => tools.filter((name) => !name.startsWith("handoff_to_")));
-    assert.deepEqual(ordinaryTools[1], ordinaryTools[0]);
-    assert.deepEqual(ordinaryTools[2], ordinaryTools[0]);
+    assert.deepEqual(requests.map(({ tools }) => handoffs(tools)),
+      [["handoff_to_executor"], ["handoff_to_planner"], ["handoff_to_executor"], ["handoff_to_executor"]]);
+    assert.deepEqual(requests.map(({ tools }) => tools.includes("record_verification")), [false, false, true, true]);
+    const executor = ordinary(requests[1].tools);
+    for (const name of ["read", "write", "bash"]) assert.ok(executor.includes(name), name);
+    assert.deepEqual(ordinary(requests[0].tools), executor.filter((name) => readOnly.has(name)));
+    for (const { tools } of requests.slice(2)) {
+      assert.deepEqual(ordinary(tools), executor.filter((name) => readOnly.has(name) || name === "bash" || name === "powershell"));
+    }
   };
   await Promise.all([start(sessions[0], "a"), start(sessions[1], "b")]);
-  assert.equal(readState(sessions[0]).verification.supported, 1);
-  assert.deepEqual([readState(sessions[1]).verification.pending, readState(sessions[1]).verification.caveat], [1, "invalid-evidence"]);
-  for (const s of sessions.slice(0,2)) assert.deepEqual(readState(s).roles.map(r => r.routes), [1,1,1]);
   assert.deepEqual(Object.fromEntries(thinkingByModel), {
-    "planner-a": ["max"], "planner-b": ["high", "high"], executor: ["low", "low"], review: ["medium"],
+    "planner-a": ["max"], "planner-b": ["high", "high", "high"], executor: ["low", "low"], review: ["medium", "medium"],
   });
   thinkingByModel.forEach((thoughts) => { thoughts.length = 0; });
   await start(sessions[2], "c");
   assert.deepEqual(Object.fromEntries(thinkingByModel), {
-    "planner-a": ["medium"], "planner-b": [], executor: ["medium"], review: ["medium"],
+    "planner-a": ["medium"], "planner-b": [], executor: ["medium"], review: ["medium", "medium"],
   });
   const session = sessions[2];
   const oneModel = { providerId: "offline-planner-a", modelId: "planner-a" };
   const pluginConfiguration = JSON.stringify({
     version: 1,
+    alwaysOrchestrate: true,
     planner: { ...oneModel, reasoningLevel: "high" },
     executor: { ...oneModel, reasoningLevel: "off" },
     review: { ...oneModel, reasoningLevel: "low" },
@@ -184,49 +194,51 @@ try {
   const thoughts = thinkingByModel.get(oneModel.modelId);
   thoughts.length = 0;
   await send("task-same-model", selected);
-  assert.deepEqual(thoughts, ["high", "off", "low"]);
+  assert.deepEqual(thoughts, ["high", "off", "low", "low"]);
 
-  assert.equal(readState(session).verification.supported, 1);
-  assert.deepEqual(readState(session).roles.map(r => r.routes), [1,1,1]);
   const anchor = session.readSessionTree().findLast((entry) => entry.role === "user");
   assert.ok(anchor);
   await session.setModel(oneModel.providerId, oneModel.modelId);
   await session.navigateTree(anchor.id);
-  assert.equal(readState(session).visible, false);
-  assert.deepEqual(readState(session).verification.checks, []);
-  assert.deepEqual(readState(session).roles.map(r => r.routes), [0,0,0]);
   const restored = session.getCurrentModelSelection();
   assert.equal(restored?.modelId, selected.modelId);
   assert.equal(restored.options?.pluginConfiguration, pluginConfiguration);
   thoughts.length = 0;
   await send("task-after-rewind", { ...selected, pluginConfiguration: restored.options.pluginConfiguration });
-  assert.deepEqual(thoughts, ["high", "off", "low"]);
-  assert.deepEqual([readState(session).verification.supported, readState(session).verification.caveat], [0,"invalid-evidence"]);
+  assert.deepEqual(thoughts, ["high", "off", "low", "low"]);
+  await writeFile(join(root, "c", "fixture.txt"), "fixture\n");
   thoughts.length = 0;
   await send("task-long-execution", selected);
-  assert.deepEqual(thoughts, ["high", ...Array(31).fill("off"), "low"]);
-  assert.deepEqual(readState(session).roles.map(r => r.routes), [1,31,1]);
-  assert.equal(readState(session).verification.supported, 1);
+  assert.deepEqual(thoughts, ["high", ...Array(12).fill("off"), "high", ...Array(12).fill("off"),
+    "high", ...Array(7).fill("off"), "low", "low"]);
+  assert.deepEqual(transcripts.get("task-long-execution").map(({ tools }) => handoffs(tools)),
+    longRun.map((action) => action.startsWith("resume-") ? [] : [action === "read" || action === "complete" ? "handoff_to_planner" : "handoff_to_executor"]));
   const last = session.readSessionTree().find(({ leaf }) => leaf);
   assert.equal(last?.role, "assistant");
-  assert.equal(last.preview, "Verified the fixture.");
+  assert.equal(last.preview, unverified.arguments.summary);
 
   await send("task-verification-failed", selected);
   const recovery = transcripts.get("task-verification-failed");
-  const directions = ["executor", "planner", "planner", "executor", "executor", "planner", "executor", "planner", "executor"];
-  assert.deepEqual(recovery.map(({ tools }) => tools.filter((name) => name.startsWith("handoff_to_"))),
+  const directions = ["executor", "planner", "planner", "executor", "executor", "planner", "executor", "planner", "executor", "executor"];
+  assert.deepEqual(recovery.map(({ tools }) => handoffs(tools)),
     directions.map((target) => [`handoff_to_${target}`]));
   const recoveryLeaf = session.readSessionTree().find(({ leaf }) => leaf);
   assert.equal(recoveryLeaf?.role, "assistant");
-  assert.equal(recoveryLeaf.preview, "Verified the fixture.");
+  assert.equal(recoveryLeaf.preview, unverified.arguments.summary);
 
   await checkHostBoundaries({ session, send, scenarios, hub });
   await session.setModel(oneModel.providerId, oneModel.modelId);
   await send("task-normal-model", oneModel);
-  const normalTools = transcripts.get("task-normal-model").at(-1).tools;
+  assert.equal(session.readSessionTree().find(({ leaf }) => leaf)?.preview, "Normal model response.");
+  assert.equal(transcripts.get("task-normal-model").length, 1);
+  const normalTools = transcripts.get("task-normal-model")[0].tools;
   assert.ok(!normalTools.includes("handoff_to_executor"));
   assert.ok(!normalTools.includes("handoff_to_planner"));
-  console.log("PASS: phase-specific handoff tools, repeated failure recovery, 30 tool batches followed by review, unrestricted stage tools, normal mode, and rewind");
+  assert.ok(!normalTools.includes("record_verification"));
+  assert.ok(!normalTools.includes("run_verification"));
+  assert.ok(!normalTools.includes("decide_progress"));
+  assert.deepEqual(ordinary(transcripts.get("task-c")[1].tools), ordinary(normalTools));
+  console.log("PASS: stage tools, failure recovery, 30 reads with two progress checks, verification, normal mode, and rewind");
 } finally {
   await Promise.all(sessions.map((session) => session.dispose()));
   hub.dispose();

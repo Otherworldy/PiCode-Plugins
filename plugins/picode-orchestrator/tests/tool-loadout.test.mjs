@@ -16,7 +16,7 @@ function fixture() {
     } }] } };
   const s = { active: ["read", "outline"], mode: null };
   register({
-    gui: { getActiveMode: () => s.mode, publishState(_surface, state) { s.activity = state; } },
+    gui: { getActiveMode: () => s.mode, publishState() {} },
     on: (event, handler) => handlers.set(event, handler),
     registerTool: (t) => tools.set(t.name, t),
     registerVirtualModel: (m) => { s.route = (request) => m.route({ signal: ctx.signal, reason: "continuation", ...request }, ctx); },
@@ -26,18 +26,18 @@ function fixture() {
   s.execute = async () => {
     assert.equal(s.emit("tool_call", { toolName: forward }), undefined);
     await tools.get(forward).execute("plan", {});
-    s.emit("turn_end", { outcome: "completed", entries: [], toolResults: [{ role: "toolResult", toolName: forward, toolCallId: "plan", isError: false }], context: { pendingMessages: [] }, message: { stopReason: "toolUse", content: [] } });
+    s.emit("turn_end", { outcome: "completed", entries: [], toolResults: [{}], context: { pendingMessages: [] }, message: { stopReason: "toolUse", content: [] } });
   };
   s.emit("before_agent_start"); s.emit("agent_start");
   return s;
 }
 
-test('phase changes and cancellation touch only the two owned tool IDs', async () => {
+test('phase changes and cancellation touch only owned tool IDs', async () => {
   const s = fixture();
   assert.deepEqual(s.active, ["read", "outline", forward]);
-  s.active = ["read", forward, "new-tool"];
+  s.active = ["read", "bash", forward, "new-tool"];
   await s.execute();
-  assert.deepEqual(s.active, ["read", "new-tool", back]);
+  assert.deepEqual(s.active, ["read", "bash", "new-tool", back, "run_verification"]);
   assert.ok(s.emit("tool_call", { toolName: forward }).block);
   assert.ok(s.emit("tool_call", { toolName: back, parentToolCallId: "nested" }).block);
   s.active = ["latest", back];
@@ -45,19 +45,10 @@ test('phase changes and cancellation touch only the two owned tool IDs', async (
   assert.deepEqual(s.active, ["latest"]);
 });
 
-test('direct compaction routes never count as main requests for the same run signal', () => {
-  const s = fixture();
-  s.route({ reason: "direct", previous: { model: { provider: "offline", id: "fixture" }, thinkingLevel: "low" } });
-  s.route({ reason: "direct" });
-  s.route({ reason: "user" });
-  s.emit("agent_settled", { aborted: true });
-  assert.deepEqual(s.activity.roles.map(r => r.routes), [1, 0, 0]);
-  assert.equal(s.activity.roles[0].aborted, 1);
-});
-
 test('late Plan activation masks only stale handoffs, even if Pi already captured the outgoing tool list', async () => {
   const s = fixture();
   await s.execute();
+  assert.ok(!s.active.includes("run_verification"), "do not offer a wrapper for unavailable Bash");
   const messages = [{ role: "system", content: "ordinary prompt", toolsAdded: [{ name: "outline" }, { name: back }] },
     { role: "user", content: "fixture" }];
   s.mode = { modeId: "plan" };

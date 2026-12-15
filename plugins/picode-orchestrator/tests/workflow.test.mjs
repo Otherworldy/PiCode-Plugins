@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createWorkflow } from '../src/workflow.mjs';
 
 const tools = { outcome: 'completed', hasTools: true, failedTools: 0 };
-const prose = { ...tools, hasTools: false, hasFinalText: true };
+const prose = { ...tools, hasTools: false, hasFinalText: true, verdict: { status: 'passed' } };
 const failedBatch = { ...tools, failedTools: 2 };
 
 function start(options) {
@@ -57,6 +57,7 @@ test('queues both handoffs until the tool batch ends and settles a verified Revi
   assert.equal(workflow.phase, 'plan');
   assert.deepEqual(workflow.pending, {
     phase: 'execute', reason: 'implementation',
+    contract: { constraints: [], checks: [] },
     summary: 'Goal: Fix search\nPlan: Inspect results\nUpdate rendering\nVerification: Run search tests\nEscalate when: The API contract changes',
   });
   assert.deepEqual(workflow.records, [{ phase: 'plan', reason: 'started' }]);
@@ -196,21 +197,20 @@ test('guidance pending during prose stays with the current role', () => {
   assert.equal(w.phase, 'done');
 });
 
-test('Planner gets one corrective continuation for premature prose', () => {
-  const workflow = start();
-  const turn = workflow.finishTurn(prose);
-  assert.equal(turn.continue, true);
-  assert.equal(turn.suppressResponse, true);
-  assert.match(turn.instruction, /handoff tool/);
-  assert.equal(workflow.phase, 'plan');
-  assert.deepEqual(workflow.finishTurn(tools), { continue: true });
-  assert.deepEqual(workflow.finishTurn(prose), { continue: false, suppressResponse: true });
-  assert.equal(workflow.phase, 'blocked');
-  assert.equal(lastReason(workflow), 'missing-handoff');
-
-  workflow.start();
-  assert.equal(workflow.finishTurn(prose).continue, true);
-  enterExecution(workflow);
+test('Planner can answer directly only before implementation', () => {
+  const w = start();
+  assert.deepEqual(w.finishTurn({ ...prose, verdict: undefined }), { continue: false });
+  w.settle();
+  assert.equal(w.phase, 'done');
+  w.start();
+  enterExecution(w);
+  w.handoffToPlanner({ reason: 'blocked' });
+  w.finishTurn(tools);
+  assert.equal(w.finishTurn(prose).continue, true);
+  assert.equal(w.phase, 'review');
+  assert.equal(w.finishTurn({ ...prose, verdict: undefined }).suppressResponse, true);
+  assert.ok(w.finishTurn({ ...prose, verdict: undefined }).notice);
+  assert.equal(w.phase, 'blocked');
 });
 
 test('repeated failing batches recover to Planner and a clean batch resets the streak', () => {
@@ -238,13 +238,20 @@ test('repeated failures while reviewing block instead of completing', () => {
   assert.equal(workflow.phase, 'blocked');
 });
 
-test('long execution keeps processing tools and still hands off to review', () => {
-  const workflow = start();
+test('long execution checks in without spending rework budget', () => {
+  const workflow = start({ maxRevisions: 1 });
   enterExecution(workflow);
-  for (let i = 0; i < 30; i++) {
-    assert.deepEqual(workflow.finishTurn(tools), { continue: true });
-    assert.equal(workflow.phase, 'execute');
+  for (let i = 1; i <= 30; i++) {
+    assert.equal(workflow.finishTurn({ ...tools, didWork: true }).continue, true);
+    assert.equal(workflow.phase, i % 12 ? 'execute' : 'plan');
+    if (workflow.phase === 'plan') {
+      assert.equal(workflow.checking, true);
+      assert.equal(workflow.decideProgress({ action: 'continue', summary: 'Continue reading' }), true);
+      workflow.finishTurn(tools);
+      assert.equal(workflow.phase, 'execute');
+    }
   }
+  assert.equal(workflow.checkpoint.revisions, 0);
   assert.equal(workflow.handoffToPlanner({ reason: 'completed' }), true);
   assert.equal(workflow.finishTurn(tools).continue, true);
   assert.equal(workflow.phase, 'review');

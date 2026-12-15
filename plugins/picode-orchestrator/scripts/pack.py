@@ -18,10 +18,16 @@ ENTRIES = (
     "README.md",
     "extensions/orchestrator.mjs",
     "runner/model-menu.mjs",
-    "src/activity.mjs",
     "src/config.mjs",
+    "src/evidence.mjs",
+    "src/plan.mjs",
+    "src/policy.mjs",
+    "src/profiles.mjs",
+    "src/progress.mjs",
+    "src/runtime.mjs",
+    "src/shell-observations.mjs",
+    "src/verification-tool.mjs",
     "src/workflow.mjs",
-    "src/verification.mjs",
 )
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 

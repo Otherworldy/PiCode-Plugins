@@ -2,6 +2,12 @@ export const ORCHESTRATOR_PROVIDER = "picode-orchestrator";
 export const ORCHESTRATOR_MODEL = "orchestrator";
 export const CONFIG_ENTRY = "picode.model-configuration";
 
+export const booleanSettings = ["alwaysOrchestrate", "dynamicThinking"];
+export const numericSettings = {
+  checkpointInterval: { min: 4, max: 40, defaultValue: 12 },
+  maxRevisions: { min: 1, max: 12, defaultValue: 3 },
+};
+
 const THOUGHT_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 export function isThoughtLevel(value) {
@@ -38,10 +44,26 @@ export function parseConfiguration(value) {
     // 旧 v1 不保存验收及其默认档位，读取时还原原来的规划 high / 实施 off 语义。
     planner.reasoningLevel ??= "high";
     executor.reasoningLevel ??= "off";
-    return { version: 1, planner, executor, review: { ...planner } };
   }
-  const review = readModel(value.review);
-  return review ? { version: 1, planner, executor, review } : null;
+  const review = value.review === undefined ? { ...planner } : readModel(value.review);
+  if (!review) return null;
+  const config = { version: 1, planner, executor, review };
+  if (value.fallback !== undefined) {
+    config.fallback = readModel(value.fallback);
+    if (!config.fallback) return null;
+  }
+  for (const [key, { min, max, defaultValue }] of Object.entries(numericSettings)) {
+    const number = value[key];
+    if (number === undefined) continue;
+    if (!Number.isInteger(number) || number < min || number > max) return null;
+    if (number !== defaultValue) config[key] = number;
+  }
+  for (const key of booleanSettings) {
+    const flag = value[key];
+    if (flag !== undefined && typeof flag !== "boolean") return null;
+    if (flag) config[key] = true;
+  }
+  return config;
 }
 
 export function resolvePhysicalModel(registry, selection) {

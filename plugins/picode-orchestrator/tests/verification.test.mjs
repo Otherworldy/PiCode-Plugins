@@ -1,132 +1,149 @@
+import test from "node:test";
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { createVerification, batchEvidence, validChecks, validReports } from "../src/verification.mjs";
-import { createWorkflow } from "../src/workflow.mjs";
+import { createHash } from "node:crypto";
+import { createEvidence } from "../src/evidence.mjs";
+import { canCall, classifyResult, isTestCommand } from "../src/policy.mjs";
 
-const args = { path: "fixture", flags: { a: 1, b: 2 } };
-const check = { id: "V1", expect: "The result is correct", action: { tool: "probe", arguments: args } };
-const collect = (id, error = false, input = args, name = "probe") => batchEvidence(
-  [{ type: "toolCall", name, id, arguments: input }], [{ role: "toolResult", toolName: name, toolCallId: id, isError: error }]);
-const claim = (refs, verdict = "supported", id = "V1") => [{ id, verdict, refs }];
-const tools = { outcome: "completed", hasTools: true };
-const prose = { outcome: "completed", hasFinalText: true };
-function start(checks = [check]) {
-  const w = createWorkflow(); w.start();
-  assert.ok(w.handoffToExecutor({ checks })); w.finishTurn(tools); return w;
+const base = "cd D:/Study/Code/Demo/test/cart && node --test";
+const tail = n => base + " 2>&1 | tail -" + n;
+const failure = "test at cart.test.mjs:14:1\r\n\x1b[31m✖ private cart test (1ms)\x1b[0m\r\n  AssertionError [ERR_ASSERTION]: private value";
+const success = "✔ private cart test\nℹ tests 4\nℹ suites 0\nℹ pass 4\nℹ fail 0\nℹ cancelled 0";
+const empty = { failed: false, verified: false, changed: false, summary: "" };
+
+function batch(e, ...items) {
+  const content = items.map(({ name = "bash", command }, i) =>
+    ({ type: "toolCall", name, id: String(i), arguments: { command } }));
+  return e.ingest({ content }, items.map(({ name, command, text = "", ...rest }, i) => ({
+    toolCallId: String(i), isError: false, content: [{ type: "text", text }], ...rest,
+  })));
 }
+const passed = (e, id) => e.record({ status: "passed", summary: "checked", evidenceIds: [id] });
 
-test("check declarations are bounded, unambiguous and exclude the handoff tools", () => {
-  assert.ok(validChecks([check]));
-  for (const bad of [[], [check, check], [{ ...check, id: "private label" }], [{ ...check, expect: " " }],
-    [{ ...check, action: { tool: "handoff_to_planner", arguments: {} } }]]) assert.equal(Boolean(validChecks(bad)), false);
-  assert.equal(validReports([{ id: "V1", verdict: "supported" }]), false);
+test("masked assertion failures repeat across tail lengths, edits and checkpoint restore", () => {
+  const e = createEvidence();
+  assert.deepEqual(e.lastBatch, empty);
+  assert.equal(batch(e, { command: tail(40), text: failure }), false);
+  assert.deepEqual(e.lastBatch, { ...empty, failed: true, summary: "failed" });
+  assert.equal(e.hasFailures, true);
+  assert.match(e.describe(), /E1 bash failed/);
+  const key = createHash("sha256").update("bash:" + base).digest("hex");
+  assert.deepEqual(e.checkpoint, { dirty: false, failedChecks: [[key, 1]] });
+  batch(e, { name: "edit" });
+  assert.deepEqual(e.lastBatch, { ...empty, changed: true });
+  const resumed = createEvidence(e.checkpoint);
+  assert.equal(resumed.hasFailures, true);
+  assert.deepEqual(resumed.lastBatch, empty);
+  assert.equal(batch(resumed, { command: tail(30), text: failure }), true);
+  batch(resumed, { name: "read" });
+  assert.deepEqual(resumed.lastBatch, empty);
+  assert.equal(passed(resumed, "E2"), false);
+  assert.equal(batch(resumed, { command: tail(25), text: success }), false);
+  assert.equal(resumed.lastBatch.verified, false);
+  assert.equal(resumed.hasFailures, true);
+  assert.equal(passed(resumed, "E3"), false);
+  batch(resumed, { command: base, text: success });
+  assert.deepEqual(resumed.lastBatch, { ...empty, verified: true, summary: "passed, tests 4, pass 4, fail 0, cancelled 0" });
+  assert.equal(resumed.hasFailures, false);
+  assert.equal(passed(resumed, "E4"), true);
+  assert.equal(batch(resumed, { command: base, text: failure }), false);
 });
-test("evidence requires the actual finalized result and matching non-handoff call in this batch", () => {
-  const c = { type: "toolCall", id: "id", name: "probe", arguments: {} };
-  const r = { role: "toolResult", toolCallId: "id", toolName: "probe", isError: false };
-  for (const [calls, results] of [[[], [r]], [[c], []], [[c, c], [r]], [[c], [{ ...r, toolName: "different" }]],
-    [[c], [r,r]], [[c], [{ ...r, role: "user" }]], [[c], [{ ...r, isError: undefined }]]]) assert.deepEqual(batchEvidence(calls, results), []);
-  assert.deepEqual(collect("self", false, {}, "handoff_to_planner"), []);
-});
-test("successful inspections require a citation; arguments must exactly match including nested values", () => {
-  const v = createVerification([check, { id: "V2", expect: "Manual only" }], 2);
-  v.observe(collect("wrong", false, { path: "fixture" }), 2);
-  assert.equal(v.report(claim(["wrong"])), false);
-  v.observe(collect("ok", false, { flags: { b: 2, a: 1 }, path: "fixture" }), 2);
-  assert.equal(v.snapshot().pending, 2);
-  assert.equal(v.report(claim(["ok", "forged"])), false);
-  assert.equal(v.snapshot().supported, 0);
-  assert.equal(v.report(claim(["ok"])), true);
-  assert.deepEqual(v.snapshot().checks, [{ id: "V1", status: "supported" }, { id: "V2", status: "pending" }]);
-  v.observe(collect("broke", true), 2);
-  assert.equal(v.report(claim(["ok"])), false);
-  v.report(claim(["broke"]));
-  assert.equal(v.snapshot().failed, 1);
-});
-test("failures count once per new batch per criterion; unrelated successes neither reset nor duplicate failures", () => {
-  const v = createVerification([check]);
-  const batch = [...collect("a", true), ...collect("b", true)];
-  assert.equal(v.observe(batch, 2).failedCheck, undefined);
-  assert.equal(v.observe(batch, 2).failedCheck, undefined);
-  v.observe(collect("optional", false, {}), 2);
-  assert.equal(v.observe(collect("c", true), 2).failedCheck, "V1");
-  v.observe(collect("fixed"), 2);
-  assert.equal(v.observe(collect("d", true), 2).failedCheck, undefined);
-  assert.equal(v.snapshot().failed, 1);
-});
-test("unrelated probes do not escalate; the same unassigned operation can stall without failing a check", () => {
-  const w = start();
-  for (const [id, path] of [["a", "one"], ["b", "two"]]) {
-    w.finishTurn({ ...tools, failedTools: 1, evidence: collect(id, true, { path }) });
-    assert.equal(w.phase, "execute");
+
+test("incomplete piped output cannot certify a test or erase its failure", () => {
+  const e = createEvidence();
+  const command = tail(25);
+  for (const text of ["", "✔ test", "ℹ fail 0", "ℹ pass 0\nℹ fail 0", "ℹ tests 1\nℹ pass 2\nℹ fail 0",
+    "ℹ tests 2\nℹ pass 1\nℹ fail 0", "# pass 2\nℹ fail 0", "ℹ pass 1\nℹ pass 2\nℹ fail 0"]) {
+    assert.equal(batch(e, { command, text }), false);
+    assert.match(e.lastBatch.summary, /^inconclusive/);
+    assert.equal(e.lastBatch.verified, false);
+    assert.equal(e.lastBatch.failed, false);
+    assert.equal(e.hasFailures, false);
   }
-  w.finishTurn({ ...tools, failedTools: 1, evidence: collect("c", true, { path: "two" }) });
-  assert.equal(w.lastTransition.cause, "execution-stalled"); assert.equal(w.phase, "plan");
-  assert.equal(w.verification.pending, 1);
+  assert.equal(passed(e, "E1"), false);
+  batch(e, { command, text: "ℹ tests 2\nℹ pass 1\nℹ fail 1" });
+  assert.equal(e.lastBatch.failed, true);
+  batch(e, { command, text: "✔ private test" });
+  assert.equal(e.hasFailures, true);
+  assert.equal(batch(e, { command: base + " | tail -n 20", content: "# pass 1\n# fail 1" }), true);
+  assert.equal(batch(e, { command: base + " 2>&1", text: "# pass 2\n# fail 0" }), false);
+  assert.equal(e.hasFailures, false);
 });
-test("plan replacement, new runs and concurrent workflows cannot inherit old proofs", () => {
-  const w = start();
-  w.finishTurn({ ...tools, evidence: collect("old") });
-  w.handoffToPlanner({ reason: "verification_failed" }); w.finishTurn(tools);
-  w.handoffToExecutor({ checks: [{ ...check, expect: "Different acceptance" }] }); w.finishTurn(tools);
-  for (const other of [w, start()]) {
-    other.handoffToPlanner({ reason: "completed", results: claim(["old"]) });
-    assert.match(other.finishTurn(tools).instruction, /unavailable/);
-    assert.equal(other.verification.pending, 1);
-    other.finishTurn(prose); other.settle(); assert.equal(other.phase, "done");
+
+test("a concurrent write prevents a pass from clearing an unresolved failure", () => {
+  const e = createEvidence();
+  batch(e, { command: tail(30), text: failure });
+  batch(e, { command: tail(25), text: success }, { name: "edit" });
+  assert.equal(e.hasFailures, true);
+  assert.equal(e.lastBatch.verified, false);
+  assert.equal(e.describe(), "");
+  batch(e, { command: base, text: "# tests 3\n# pass 2\n# fail 0\n# skipped 1" });
+  assert.equal(e.lastBatch.verified, true);
+  assert.equal(e.hasFailures, false);
+});
+
+test("failure signals win over successful tool or summary status", () => {
+  for (const extra of [{ isError: true }, { details: { exitCode: 1 } },
+    { text: "✖ unexpected cart result (1ms)\n  TypeError: missing default" },
+    { text: "not ok 1 - cart" }, { text: "ℹ pass 1\nℹ fail 0\nℹ cancelled 1" },
+    { text: success + "\n" + failure }]) {
+    const e = createEvidence();
+    batch(e, { command: tail(30), text: success, ...extra });
+    assert.equal(e.lastBatch.failed, true);
+    assert.equal(e.lastBatch.verified, false);
+    assert.doesNotMatch(e.lastBatch.summary, /private|cart|AssertionError/);
   }
-  assert.equal(w.verification.revision, 2);
-  w.start(); assert.equal(w.verification.revision, 0); assert.equal(w.verification.checks.length, 0);
-});
-test("a completed batch can cite its own real result, even when the handoff was queued first", () => {
-  const w = start();
-  w.handoffToPlanner({ reason: "completed", results: claim(["same"]) });
-  assert.equal(w.verification.pending, 1);
-  w.finishTurn({ ...tools, evidence: collect("same") });
-  assert.equal(w.phase, "review"); assert.equal(w.verification.supported, 1);
-  w.finishTurn(prose); w.settle(); assert.equal(w.phase, "done");
-});
-test("batch failure beats success, evidence informs Review, and prose does not clear a known failure", () => {
-  const w = start();
-  w.handoffToPlanner({ reason: "completed", results: claim(["passed"]) });
-  assert.match(w.finishTurn({ ...tools, failedTools: 1, evidence: [...collect("failed", true), ...collect("passed")] }).instruction, /V1=failed/);
-  assert.equal(w.phase, "review"); assert.ok(w.finishTurn(prose).notice); w.settle();
-  assert.equal(w.phase, "blocked"); assert.equal(w.records.at(-1).reason, "unresolved-check");
-});
-test("Review may independently run a declared self-check; output inspection alone never certifies semantics", () => {
-  const w = start([{ ...check, action: { ...check.action, assertSuccess: true } }, { id: "V2", expect: "Inspect UI manually" }]);
-  w.finishTurn(prose); w.finishTurn({ ...tools, evidence: collect("test") });
-  w.finishTurn(prose); w.settle();
-  assert.equal(w.phase, "done"); assert.equal(w.verification.supported, 1); assert.equal(w.verification.pending, 1);
-});
-test("ambiguous tool IDs cannot keep earlier support; a successful read does not reverse a reported semantic failure", () => {
-  const v = createVerification([check]);
-  v.observe(collect("id"), 2); v.report(claim(["id"]));
-  assert.equal(v.snapshot().supported, 1);
-  v.observe(collect("id", false, { path: "different" }), 2);
-  assert.equal(v.report(claim(["id"])), false); assert.equal(v.snapshot().pending, 1);
-  v.observe(collect("mismatch"), 2); v.report(claim(["mismatch"], "failed"));
-  v.observe(collect("reread"), 2); assert.equal(v.snapshot().failed, 1);
 });
 
-test("checked plans do not go green on a stale receipt or an exhausted proof cache", () => {
-  const w = start();
-  w.handoffToPlanner({ reason: "completed" }, "registered");
-  assert.ok(w.finishTurn({ ...tools, handoffConfirmed: false }).notice);
-  assert.equal(w.phase, "blocked");
-  const v = createVerification([{ ...check, action: { ...check.action, assertSuccess: true } }]);
-  v.observe(collect("real"), 2);
-  for (let i = 0; i < 2048; i++) v.observe(collect("extra" + i, false, { path: "optional" }), 2);
-  assert.equal(v.snapshot().limited, true);
-  assert.equal(v.snapshot().supported, 0);
-  assert.equal(v.report(claim(["real"])), false);
+test("canonical identity preserves directory and test target", () => {
+  const e = createEvidence();
+  batch(e, { command: tail(30), text: failure });
+  for (const command of [base.replace("cart", "shop"), base + " tests/cart.test.mjs", "node --test"]) {
+    batch(e, { command, text: success });
+    assert.equal(e.hasFailures, true);
+  }
+  batch(e, { command: 'cd "D:/Study/Code/Demo/test/cart" && node --test | tail -n 15', text: success });
+  assert.equal(e.hasFailures, true);
+  batch(e, { command: 'cd "D:/Study/Code/Demo/test/cart" && node --test', text: success });
+  assert.equal(e.hasFailures, false);
 });
 
-test("errors and truncated attempts do not commit pending handoffs or register tool failures", () => {
-  for (const interruption of [{ outcome: "error" }, { truncated: true }]) {
-    const w = start();
-    w.handoffToPlanner({ reason: "verification_failed" });
-    w.finishTurn({ ...tools, ...interruption, failedTools: 1, evidence: collect("bad", true) });
-    assert.equal(w.phase, "execute"); assert.equal(w.pending, null); assert.equal(w.verification.failed, 0);
+test("text fixtures, arbitrary shell syntax and snapshot updates cannot supply test evidence", () => {
+  for (const command of ['echo "' + tail(40) + '"', "cat fixture.txt", "node --test --test-update-snapshots",
+    "npm test -- --updateSnapshot", "cd $(pwd) && node --test", "node --test; echo ok",
+    tail(30) + " && echo ok", tail(25) + "\necho ok", "node --test | tail -40 > file"]) {
+    const e = createEvidence();
+    assert.equal(classifyResult("bash", { command }), "work");
+    batch(e, { command, text: failure + "\n" + success });
+    assert.deepEqual(e.lastBatch, { ...empty, changed: true });
+    assert.equal(e.hasFailures, false);
+    assert.equal(e.describe(), "");
+  }
+  const e = createEvidence();
+  batch(e, { name: "read", command: tail(30), text: failure });
+  assert.deepEqual(e.lastBatch, empty);
+  assert.equal(e.hasFailures, false);
+});
+
+test("evidence detection never expands Review permissions", () => {
+  for (const command of [tail(40), base, "node --test 2>&1 | tail -25", "node --test tests/cart.test.mjs"]) {
+    assert.equal(isTestCommand(command), false);
+    for (const toolName of ["bash", "powershell"]) {
+      assert.equal(canCall("review", { toolName, input: { command } }), false);
+    }
+  }
+  assert.equal(canCall("review", { toolName: "bash", input: { command: "node --test" } }), true);
+});
+
+test("concurrent failures and mutations take precedence over passing results in either order", () => {
+  const pass = { command: tail(30), text: success };
+  for (const other of [{ command: tail(25), text: failure }, { name: "write" }]) {
+    for (const items of [[pass, other], [other, pass]]) {
+      const e = createEvidence();
+      batch(e, ...items);
+      assert.equal(e.lastBatch.verified, false);
+      assert.equal(e.lastBatch.changed, !!other.name);
+      assert.equal(e.hasFailures, !other.name);
+      assert.equal(passed(e, "E1"), false);
+    }
   }
 });
