@@ -14,6 +14,7 @@ const TYPEBOX_STUB = `export const Type = {
   Object: (properties, options = {}) => ({ type: "object", properties, ...options }),
   String: (options = {}) => ({ type: "string", ...options }),
   Number: (options = {}) => ({ type: "number", ...options }),
+  Array: (items, options = {}) => ({ type: "array", items, ...options }),
   Optional: (schema) => schema,
   Literal: (value) => ({ const: value }),
   Union: (schemas, options = {}) => ({ anyOf: schemas, ...options }),
@@ -123,9 +124,10 @@ describe("picode-process tools", () => {
       "id",
       "status",
       "tailLines",
+      "watch",
     ]);
     // Provider-friendly enum, not anyOf/const (Google rejects anyOf).
-    assert.deepEqual(tool.parameters.properties.action.enum, ["start", "list", "output", "stop"]);
+    assert.deepEqual(tool.parameters.properties.action.enum, ["start", "list", "output", "stop", "watch"]);
     assert.equal(tool.parameters.properties.action.anyOf, undefined);
     assert.equal(tool.parameters.properties.status.enum.join(","), "all,running,exited");
   });
@@ -216,6 +218,104 @@ describe("picode-process tools", () => {
       const finishedRow = pi.gui.states["process-logs"].processes.find((row) => row.id === quickId);
       assert.equal(finishedRow?.status, "completed");
       assert.equal(finishedRow?.exitCode, 0);
+    } finally {
+      await pi.handlers.session_shutdown();
+    }
+  });
+
+  it("wakes the session once per watched keyword and re-arms through action watch", async () => {
+    const pi = createFakePi();
+    pi.gui = createFakeGui();
+    createProcessesExtension()(pi);
+    const [tool] = pi.tools;
+    const ctx = { cwd: process.cwd() };
+    const node = `"${process.execPath.replace(/\\/g, "/")}"`;
+    const watchers = (id) =>
+      pi.gui.states["process-logs"].processes.find((row) => row.id === id)?.watchers;
+    const watchNotices = (id) =>
+      pi.messages.filter((entry) => entry.message.customType === "picode_process_watch" && entry.message.details?.id === id);
+
+    try {
+      // start 时带着监听：关键字忽略大小写、去重，命中后只通知一次
+      const dup = await tool.execute(
+        "start-watch",
+        {
+          action: "start",
+          name: "dup-logger",
+          command: `${node} -e "setTimeout(() => console.log('dup-marker one'), 200); setTimeout(() => console.log('dup-marker two'), 600); setInterval(() => {}, 1000)"`,
+          watch: [" DUP-MARKER ", "dup-marker"],
+        },
+        null,
+        null,
+        ctx,
+      );
+      const dupId = dup.details.process.id;
+      assert.match(dup.content[0].text, /Watching for: DUP-MARKER \(each keyword reports once\)/);
+      assert.deepEqual(watchers(dupId), [{ pattern: "DUP-MARKER", armed: true, matchedAt: null }]);
+
+      const dupNotice = await waitFor(() => watchNotices(dupId)[0]);
+      // 隐藏消息 + 自动拉起一轮回复；命中行与上下文都在内容里
+      assert.equal(dupNotice.message.display, false);
+      assert.equal(dupNotice.options?.triggerTurn, true);
+      assert.match(dupNotice.message.content, /matched log keyword "DUP-MARKER" after /);
+      assert.match(dupNotice.message.content, /Matched line: dup-marker one/);
+      assert.match(dupNotice.message.content, /now disarmed/);
+      const settled = await waitFor(() => watchers(dupId)?.find((watcher) => !watcher.armed));
+      assert.ok(Number.isFinite(settled.matchedAt));
+      assert.match(
+        pi.gui.streams.filter((item) => item.chunk.includes("watch matched")).map((item) => item.chunk).join(""),
+        /watch matched "DUP-MARKER"/,
+      );
+
+      // 一次性：第二次同样文本不会再唤醒
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      assert.equal(watchNotices(dupId).length, 1);
+
+      // 运行中进程补挂监听
+      const late = await tool.execute(
+        "start-late",
+        {
+          action: "start",
+          name: "late-logger",
+          command: `${node} -e "setTimeout(() => console.log('LATE-BOOM 42'), 500); setInterval(() => {}, 1000)"`,
+        },
+        null,
+        null,
+        ctx,
+      );
+      const lateId = late.details.process.id;
+      assert.deepEqual(watchers(lateId), []);
+      const armed = await tool.execute("watch-late", { action: "watch", id: lateId, watch: ["late-boom"] }, null, null, ctx);
+      assert.equal(armed.isError, undefined);
+      assert.match(armed.content[0].text, new RegExp(`^Watching process ${lateId} \\(late-logger\\) for: late-boom\\.`));
+      assert.equal((await tool.execute("watch-again", { action: "watch", id: lateId, watch: ["late-boom"] }, null, null, ctx)).content[0].text, `Process ${lateId} (late-logger) is already watching: late-boom.`);
+
+      const lateNotice = await waitFor(() => watchNotices(lateId)[0]);
+      assert.match(lateNotice.message.content, /Matched line: LATE-BOOM 42/);
+
+      // 参数与目标校验
+      assert.match(
+        (await tool.execute("watch-no-id", { action: "watch", watch: ["x"] }, null, null, ctx)).content[0].text,
+        /requires id/,
+      );
+      assert.match(
+        (await tool.execute("watch-no-pattern", { action: "watch", id: lateId }, null, null, ctx)).content[0].text,
+        /requires watch keywords/,
+      );
+      assert.match(
+        (await tool.execute("watch-missing", { action: "watch", id: "proc_missing", watch: ["x"] }, null, null, ctx)).content[0].text,
+        /not found/,
+      );
+      // 空白关键字不能落到“进程不存在”分支
+      assert.match(
+        (await tool.execute("watch-blank", { action: "watch", id: lateId, watch: ["   "] }, null, null, ctx)).content[0].text,
+        /requires watch keywords/,
+      );
+      const stopped = await tool.execute("stop-late", { action: "stop", id: lateId }, null, null, ctx);
+      assert.match(stopped.content[0].text, /^Stopped process /);
+      const finishedWatch = await tool.execute("watch-finished", { action: "watch", id: lateId, watch: ["x"] }, null, null, ctx);
+      assert.equal(finishedWatch.isError, true);
+      assert.match(finishedWatch.content[0].text, /already finished/);
     } finally {
       await pi.handlers.session_shutdown();
     }

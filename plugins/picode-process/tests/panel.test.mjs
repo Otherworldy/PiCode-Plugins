@@ -89,3 +89,44 @@ it("distinguishes an unanswered/closed port from a connected empty history", () 
   close();
   assert.match(emptyText(), /bridge_closed/);
 });
+
+it("marks list rows with the armed watch keyword and its hit state", () => {
+  const { $, receive } = panel();
+  const live = { id: "a", streamId: "proc-a", name: "dev", command: "npm run dev", status: "running", running: true, startedAt: 1,
+    watchers: [{ pattern: "ready in", armed: true, matchedAt: null }] };
+  const past = { ...live, id: "b", streamId: "proc-b", name: "worker", status: "completed", running: false, endedAt: 2, exitCode: 0,
+    watchers: [{ pattern: "TypeError", armed: false, matchedAt: 2 }] };
+  receive({ type: "guiState", stateRevision: 1, state: { processes: [live, past], detailId: null } });
+  const texts = [];
+  const walk = (node) => {
+    if (node?.html) texts.push(node.html);
+    for (const child of node?.children ?? []) walk(child);
+  };
+  walk($("#list"));
+  assert.ok(texts.some((html) => html.includes("监听 ready in")), texts.join(" | "));
+  assert.ok(texts.some((html) => html.includes("已命中 TypeError")), texts.join(" | "));
+});
+
+it("hides a watcher that never fired once the process is finished", () => {
+  const { $, receive } = panel();
+  const past = { id: "c", streamId: "proc-c", name: "old", command: "npm run dev", status: "completed", running: false,
+    startedAt: 1, endedAt: 2, exitCode: 0, watchers: [{ pattern: "never", armed: false, matchedAt: null }] };
+  receive({ type: "guiState", stateRevision: 1, state: { processes: [past], detailId: null } });
+  const texts = [];
+  const walk = (node) => {
+    if (node?.html) texts.push(node.html);
+    for (const child of node?.children ?? []) walk(child);
+  };
+  walk($("#list"));
+  assert.ok(texts.length > 0);
+  assert.ok(!texts.some((html) => html.includes("监听 never") || html.includes("已命中 never")), texts.join(" | "));
+
+  // 详情页也要过滤掉已失效的监听，运行中的监听仍然显示
+  receive({ type: "guiState", stateRevision: 2, state: { processes: [past], detailId: "c" } });
+  assert.equal($("#history").hidden, true);
+  assert.equal($("#meta").textContent.includes("never"), false);
+  const live = { ...past, id: "d", streamId: "proc-d", status: "running", running: true, endedAt: null, exitCode: null,
+    watchers: [{ pattern: "ready in", armed: true, matchedAt: null }] };
+  receive({ type: "guiState", stateRevision: 3, state: { processes: [live], detailId: "d" } });
+  assert.match($("#meta").textContent, /监听 ready in/);
+});

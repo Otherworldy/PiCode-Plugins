@@ -5,6 +5,11 @@ import { basename, win32 } from "node:path";
 const MAX_LOG_CHARS = 64 * 1024;
 const KILL_GRACE_MS = 2500;
 const EXIT_DRAIN_MS = 400;
+const MAX_WATCH_PATTERNS = 20;
+const WATCH_PATTERN_MAX_CHARS = 200;
+const WATCH_CARRY_CHARS = 256;
+const WATCH_CONTEXT_LINES = 8;
+const WATCH_LINE_MAX_CHARS = 400;
 
 /**
  * 没有显式命名时，用命令的第一个 token 生成一个短标签；
@@ -17,6 +22,28 @@ export function deriveProcessName(command) {
   if (!first) return "";
   const base = first.split(/[\\/]/).filter(Boolean).pop() ?? first;
   return base.replace(/\.(?:exe|cmd|bat|sh|ps1)$/i, "") || first;
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 归一化日志监听关键字：去空白、忽略大小写去重、限制长度与数量。
+ * 监听语义是子串匹配（不做正则），因此日志里的正则特殊字符不会引发误报。
+ */
+export function normalizeWatchPatterns(input) {
+  const raw = Array.isArray(input) ? input : typeof input === "string" ? [input] : [];
+  const patterns = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const text = item.trim().slice(0, WATCH_PATTERN_MAX_CHARS);
+    if (!text) continue;
+    if (patterns.some((pattern) => pattern.toLowerCase() === text.toLowerCase())) continue;
+    patterns.push(text);
+    if (patterns.length >= MAX_WATCH_PATTERNS) break;
+  }
+  return patterns;
 }
 
 function pathExists(filePath) {
@@ -170,18 +197,78 @@ export function createProcessManager(options = {}) {
   const onChange = options.onChange ?? (() => {});
   const onOutput = options.onOutput ?? (() => {});
   const onFinish = options.onFinish ?? (() => {});
+  const onWatch = options.onWatch ?? (() => {});
 
   const processes = new Map();
   let nextId = 1;
   let disposed = false;
 
-  function appendLog(proc, chunk) {
+  function writeLog(proc, chunk) {
     if (!chunk) return;
     proc.log += chunk;
     if (proc.log.length > MAX_LOG_CHARS) {
       proc.log = proc.log.slice(proc.log.length - MAX_LOG_CHARS);
     }
     onOutput(proc, chunk);
+  }
+
+  function appendLog(proc, chunk) {
+    if (!chunk) return;
+    writeLog(proc, chunk);
+    scanWatch(proc, chunk);
+  }
+
+  /**
+   * 在“上一块尾部 + 新块”上做子串匹配，避免关键字被 stdout 的分块切断后漏报。
+   * 命中后写一条日志标记（该标记不再参与匹配），再交给监听方唤醒会话。
+   */
+  function scanWatch(proc, chunk) {
+    if (disposed) return;
+    const merged = proc.matchCarry ? proc.matchCarry + chunk : chunk;
+    proc.matchCarry = merged.slice(-WATCH_CARRY_CHARS);
+    const armed = proc.watchers.filter((watcher) => watcher.armed);
+    if (armed.length === 0) return;
+    // 用转义后的字面量正则而不是 toLowerCase+indexOf：大小写折叠会改变字符串长度（如 İ），
+    // 让命中位置错位到别的行。
+    for (const watcher of armed) {
+      const hit = watcher.matcher.exec(merged);
+      if (hit) fireWatch(proc, watcher, merged, hit.index);
+    }
+  }
+
+  function watchLine(text, index) {
+    const start = text.lastIndexOf("\n", Math.max(0, index - 1)) + 1;
+    const end = text.indexOf("\n", index);
+    return text.slice(start, end === -1 ? text.length : end);
+  }
+
+  function watchContext(text, index, matchedLine) {
+    const before = text.slice(0, index).split(/\r?\n/).slice(0, -1);
+    return [...before.slice(-(WATCH_CONTEXT_LINES - 1)), matchedLine].map((line) =>
+      line.trim().slice(0, WATCH_LINE_MAX_CHARS),
+    );
+  }
+
+  function fireWatch(proc, watcher, text, index) {
+    watcher.armed = false;
+    watcher.matchedAt = Date.now();
+    const matchedLine = watchLine(text, index).trim().slice(0, WATCH_LINE_MAX_CHARS);
+    const marker = `[process] watch matched "${watcher.pattern}"`;
+    writeLog(proc, `${proc.log.endsWith("\n") || !proc.log ? "" : "\n"}${marker}\n`);
+    onChange();
+    try {
+      onWatch({
+        ...snapshotRow(proc),
+        pattern: watcher.pattern,
+        matchedLine,
+        context: watchContext(text, index, matchedLine),
+        // exit 到 finalize 之间有 400ms 的排空窗口，此时状态仍是 running，
+        // 但子进程已经退出，通知不能再说“仍在运行”。
+        exited: proc.exitCode !== null || proc.child.exitCode !== null,
+      });
+    } catch {
+      // 监听方失败不能影响进程状态与日志流
+    }
   }
 
   function snapshotRow(proc) {
@@ -195,6 +282,11 @@ export function createProcessManager(options = {}) {
       status: proc.status,
       running,
       stopping: proc.status === "terminating",
+      watchers: proc.watchers.map((watcher) => ({
+        pattern: watcher.pattern,
+        armed: watcher.armed,
+        matchedAt: watcher.matchedAt,
+      })),
       stopOrigin: proc.stopOrigin ?? null,
       pid: proc.pid ?? null,
       exitCode: proc.exitCode,
@@ -229,6 +321,8 @@ export function createProcessManager(options = {}) {
     }
     proc.status = status;
     if (exitCode !== undefined) proc.exitCode = exitCode;
+    // 进程结束后没有“待命中”的监听：未命中的关键字随进程一起失效，避免历史行谎报仍在监听。
+    for (const watcher of proc.watchers) watcher.armed = false;
     proc.endedAt = Date.now();
     releaseStdio(proc);
     proc.resolveExited?.();
@@ -263,7 +357,7 @@ export function createProcessManager(options = {}) {
     return all.filter((p) => !p.running);
   }
 
-  function start({ command, name, cwd }) {
+  function start({ command, name, cwd, watch }) {
     if (disposed) throw new Error("Process manager has been disposed");
     const cmdText = typeof command === "string" ? command.trim() : "";
     if (!cmdText) throw new Error("command must be a non-empty string");
@@ -317,6 +411,13 @@ export function createProcessManager(options = {}) {
       startedAt: Date.now(),
       endedAt: null,
       log: "",
+      watchers: normalizeWatchPatterns(watch).map((pattern) => ({
+        pattern,
+        matcher: new RegExp(escapeRegExp(pattern), "i"),
+        armed: true,
+        matchedAt: null,
+      })),
+      matchCarry: "",
       child,
       done: false,
       exitTimer: null,
@@ -348,6 +449,60 @@ export function createProcessManager(options = {}) {
     });
 
     return snapshotRow(proc);
+  }
+
+  /**
+   * 给运行中的进程补挂日志监听。命中过的关键字再次挂载即重新武装；
+   * 只匹配挂载之后的新输出，不会回头命中历史日志。
+   */
+  function watch(id, patterns) {
+    const proc = processes.get(id);
+    if (!proc) return { ok: false, reason: "not_found" };
+    if (proc.done || proc.status !== "running") {
+      return {
+        ok: false,
+        reason: proc.status === "terminating" ? "stopping" : "finished",
+        process: snapshotRow(proc),
+      };
+    }
+    const requested = normalizeWatchPatterns(patterns);
+    if (requested.length === 0) return { ok: false, reason: "invalid_patterns", process: snapshotRow(proc) };
+
+    const known = new Set(proc.watchers.map((watcher) => watcher.pattern.toLowerCase()));
+    const fresh = requested.filter((pattern) => !known.has(pattern.toLowerCase()));
+    // 先校验容量再改动：不能返回 watch_limit 的同时已经武装了部分关键字。
+    if (proc.watchers.length + fresh.length > MAX_WATCH_PATTERNS) {
+      return { ok: false, reason: "watch_limit", limit: MAX_WATCH_PATTERNS, process: snapshotRow(proc) };
+    }
+
+    // 只匹配挂载之后的新输出：先清掉上一块的残留，任何分支都不会误报旧文本。
+    proc.matchCarry = "";
+    const added = [];
+    const alreadyArmed = [];
+    for (const pattern of requested) {
+      const existing = proc.watchers.find(
+        (watcher) => watcher.pattern.toLowerCase() === pattern.toLowerCase(),
+      );
+      if (existing?.armed) {
+        alreadyArmed.push(pattern);
+        continue;
+      }
+      if (existing) {
+        existing.armed = true;
+        existing.matchedAt = null;
+      } else {
+        proc.watchers.push({
+          pattern,
+          matcher: new RegExp(escapeRegExp(pattern), "i"),
+          armed: true,
+          matchedAt: null,
+        });
+      }
+      added.push(pattern);
+    }
+
+    if (added.length > 0) onChange();
+    return { ok: true, added, alreadyArmed, process: snapshotRow(proc) };
   }
 
   function output(id, tailLines = 200) {
@@ -493,6 +648,7 @@ export function createProcessManager(options = {}) {
   return {
     start,
     list,
+    watch,
     output,
     stop,
     clearFinished,

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createProcessManager, deriveProcessName, resolveProcessShell } from "../src/process-manager.mjs";
+import {
+  createProcessManager,
+  deriveProcessName,
+  normalizeWatchPatterns,
+  resolveProcessShell,
+} from "../src/process-manager.mjs";
 
 const bashSpec = resolveProcessShell();
 const NO_BASH = bashSpec.dialect === "system" ? "bash is unavailable" : false;
@@ -49,6 +54,123 @@ describe("process-manager", () => {
     assert.equal(deriveProcessName("bash -lc 'npm test'"), "bash");
     assert.equal(deriveProcessName("while true; do echo hi; done"), "while");
     assert.equal(deriveProcessName("   "), "");
+  });
+
+  it("normalizes watch keywords: trimmed, case-insensitively deduped, length and count capped", () => {
+    assert.deepEqual(normalizeWatchPatterns(["  Error ", "error", 42, "", null]), ["Error"]);
+    assert.deepEqual(normalizeWatchPatterns("ready in"), ["ready in"]);
+    assert.deepEqual(normalizeWatchPatterns(undefined), []);
+    assert.deepEqual(normalizeWatchPatterns(["a".repeat(400)])[0].length, 200);
+    assert.equal(normalizeWatchPatterns(Array.from({ length: 30 }, (_, i) => `k${i}`)).length, 20);
+  });
+
+  it("reports one watch hit per keyword across chunk boundaries and re-arms on demand", { skip: NO_BASH }, async (t) => {
+    const hits = [];
+    const manager = createProcessManager({ onWatch: (hit) => hits.push(hit) });
+    t.after(async () => {
+      await manager.disposeAll();
+    });
+
+    // 关键字被两次 write 切断，验证跨分块匹配；第二次出现在重新武装之后。
+    const script = [
+      "process.stdout.write('boot boundary-')",
+      "setTimeout(() => process.stdout.write('marker\\n'), 120)",
+      "setTimeout(() => process.stdout.write('again boundary-marker\\n'), 1500)",
+      "setInterval(() => {}, 1000)",
+    ].join(";");
+    // 第二个关键字正是命中标记里的文字：标记不能再次参与匹配（否则会自我触发）。
+    const proc = manager.start({
+      name: "watched",
+      command: `"${process.execPath.replace(/\\/g, "/")}" -e "${script}"`,
+      watch: ["boundary-marker", "watch matched"],
+    });
+    assert.deepEqual(
+      proc.watchers.map((watcher) => watcher.pattern),
+      ["boundary-marker", "watch matched"],
+    );
+
+    const deadline = Date.now() + 6000;
+    while (hits.length < 1 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].pattern, "boundary-marker");
+    assert.equal(hits[0].matchedLine, "boot boundary-marker");
+    assert.equal(hits[0].running, true);
+    assert.ok(hits[0].context.includes("boot boundary-marker"));
+    assert.ok(manager.output(proc.id, 20)?.text.includes('[process] watch matched "boundary-marker"'));
+
+    // 一次性：命中后自动解除，后续同样文本不再通知；日志标记本身不会触发另一个关键字
+    assert.equal(manager.list("all")[0].watchers[0].armed, false);
+    assert.equal(manager.list("all")[0].watchers[1].armed, true);
+    assert.ok(Number.isFinite(manager.list("all")[0].watchers[0].matchedAt));
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal(hits.length, 1);
+
+    // 再挂一次即重新武装，命中第二次输出
+    const rearmed = manager.watch(proc.id, ["boundary-marker"]);
+    assert.equal(rearmed.ok, true);
+    assert.deepEqual(rearmed.added, ["boundary-marker"]);
+    const again = Date.now() + 4000;
+    while (hits.length < 2 && Date.now() < again) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(hits.length, 2);
+    assert.equal(hits[1].matchedLine, "again boundary-marker");
+    const invalid = manager.watch(proc.id, ["   "]);
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.reason, "invalid_patterns");
+  });
+
+  it("rejects a watch that would exceed the keyword cap without arming part of it", { skip: NO_BASH }, async (t) => {
+    const manager = createProcessManager({});
+    t.after(async () => {
+      await manager.disposeAll();
+    });
+
+    const full = Array.from({ length: 20 }, (_, index) => `keyword-${index}`);
+    const proc = manager.start({
+      name: "full",
+      command: `"${process.execPath.replace(/\\/g, "/")}" -e "setInterval(() => {}, 1000)"`,
+      watch: full,
+    });
+    const res = manager.watch(proc.id, ["keyword-0", "extra"]);
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "watch_limit");
+    const row = manager.list("all").find((item) => item.id === proc.id);
+    assert.equal(row.watchers.length, 20);
+    assert.equal(row.watchers.some((watcher) => watcher.pattern === "extra"), false);
+    assert.equal(row.watchers.find((watcher) => watcher.pattern === "keyword-0").armed, true);
+
+    // 已武装的关键字不占新额度：重复挂载仍然成功
+    const again = manager.watch(proc.id, ["keyword-1"]);
+    assert.equal(again.ok, true);
+    assert.deepEqual(again.alreadyArmed, ["keyword-1"]);
+  });
+
+  it("refuses to watch a finished or unknown process", { skip: NO_BASH }, async (t) => {
+    const manager = createProcessManager({});
+    t.after(async () => {
+      await manager.disposeAll();
+    });
+
+    const quick = manager.start({ name: "quick", command: "echo quick-done" });
+    const deadline = Date.now() + 5000;
+    while (manager.list("running").some((p) => p.id === quick.id) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const finished = manager.watch(quick.id, ["quick-done"]);
+    assert.equal(finished.ok, false);
+    assert.equal(finished.reason, "finished");
+
+    // 结束时仍待命的关键字随之失效，历史行不会谎报仍在监听。
+    const watched = manager.start({ name: "watched-quick", command: "echo watched-quick-done", watch: ["never-appears"] });
+    const done = Date.now() + 5000;
+    while (manager.list("running").some((p) => p.id === watched.id) && Date.now() < done) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.deepEqual(manager.list("all").find((p) => p.id === watched.id).watchers, [
+      { pattern: "never-appears", armed: false, matchedAt: null },
+    ]);
+
+    const missing = manager.watch("proc_missing", ["x"]);
+    assert.deepEqual(missing, { ok: false, reason: "not_found" });
   });
 
   it("reports finish reason and stop origin to the finish listener", { skip: NO_BASH }, async (t) => {

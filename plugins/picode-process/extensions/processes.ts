@@ -24,6 +24,13 @@ function formatElapsed(startedAt, endedAt) {
   return `${minutes}m${String(totalSeconds % 60).padStart(2, "0")}s`;
 }
 
+/** 日志监听关键字：数组优先，单个字符串也接受；真正的归一化在进程管理器里做。 */
+function readWatchPatterns(params: any): string[] {
+  const raw = params?.watch;
+  const list = Array.isArray(raw) ? raw : [raw];
+  return list.filter((item) => typeof item === "string" && item.trim());
+}
+
 function lastLogLine(text) {
   const line =
     String(text ?? "")
@@ -34,9 +41,11 @@ function lastLogLine(text) {
   return trimmed.length > 200 ? `${trimmed.slice(0, 200)}\u2026` : trimmed;
 }
 
-const PROCESS_ACTIONS = ["start", "list", "output", "stop"];
+const PROCESS_ACTIONS = ["start", "list", "output", "stop", "watch"];
 const STATUS_FILTERS = ["all", "running", "exited"];
 const FINISH_NOTICE_TYPE = "picode_process_finish";
+const WATCH_NOTICE_TYPE = "picode_process_watch";
+const WATCH_CONTEXT_MAX_LINES = 10;
 
 const STATUS_I18N: Record<string, { "en-US": string; "zh-CN": string }> = {
   running: { "en-US": "running", "zh-CN": "运行中" },
@@ -151,6 +160,7 @@ export function createProcessesExtension(options = {}) {
         endedAt: row.endedAt,
         exitCode: row.exitCode,
         pid: row.pid,
+        watchers: row.watchers,
       });
 
       const panel = {
@@ -239,10 +249,39 @@ export function createProcessesExtension(options = {}) {
       }
     }
 
+    // 日志关键字命中：与终态通知一样只进模型上下文（display:false），
+    // 但带上 triggerTurn，空闲会话会被直接唤醒回一轮，不用模型轮询 output。
+    function notifyWatch(hit) {
+      const elapsed = formatElapsed(hit.startedAt, hit.matchedAt);
+      // exit 与 finalize 之间有 400ms 排空窗口，此时状态还是 running 但子进程已经退出。
+      const state = hit.exited
+        ? "it has already exited"
+        : hit.stopping
+          ? "it is stopping"
+          : "it is still running";
+      let content = `Background process ${hit.id} (${hit.name}) matched log keyword "${hit.pattern}" after ${elapsed}; ${state}.`;
+      if (hit.matchedLine) content += `\nMatched line: ${hit.matchedLine}`;
+      const context = Array.isArray(hit.context) ? hit.context.slice(-WATCH_CONTEXT_MAX_LINES) : [];
+      if (context.length > 1) content += `\nRecent output:\n${context.join("\n")}`;
+      content += hit.exited
+        ? "\nThe process has already exited, so this keyword is no longer armed."
+        : "\nThis keyword is now disarmed; call process action watch to arm it again.";
+
+      try {
+        pi.sendMessage?.(
+          { customType: WATCH_NOTICE_TYPE, display: false, content, details: { ...hit, notice: true } },
+          { triggerTurn: true },
+        );
+      } catch {
+        // session may already be torn down (shutdown race)
+      }
+    }
+
     const manager = createProcessManager({
       cwd: options.cwd ?? process.cwd(),
       onChange: publishAll,
       onFinish: notifyFinished,
+      onWatch: notifyWatch,
       onOutput: (proc, chunk) => {
         gui?.pushStream(proc.streamId, chunk);
       },
@@ -321,13 +360,14 @@ export function createProcessesExtension(options = {}) {
       name: "process",
       label: "Process",
       description:
-        "Manage background shell processes in this session: start a long-running command, list processes, read recent output, and stop them.",
+        "Manage background shell processes in this session: start a long-running command, list processes, read recent output, watch their logs for keywords that wake the session, and stop them.",
       promptSnippet:
-        "Manage background shell processes: action start runs a long-running command, list shows processes, output reads recent logs, stop terminates one.",
+        "Manage background shell processes: action start runs a long-running command, list shows processes, output reads recent logs, watch arms log keywords, stop terminates one.",
       promptGuidelines: [
         "process tool: use action start for long-running commands (dev servers, watchers, builds) instead of shell background patterns like &, nohup, or setsid; run action list first when a duplicate would be noisy.",
         "process tool: always pass a short descriptive name with action start (e.g. dev-server, test-watcher); the UI and completion notices identify a process by that name, not by its command.",
         "process tool: action start returns immediately - keep working instead of sleeping; use action output when you need progress, and action stop to clean up.",
+        "process tool: pass watch keywords (with action start, or action watch on a running process) instead of polling output when you need to react to specific log lines such as errors or ready banners; matching is a case-insensitive substring, and each keyword reports once, then you must arm it again.",
       ],
       parameters: Type.Object({
         action: stringEnum(PROCESS_ACTIONS, "Operation to perform."),
@@ -345,7 +385,7 @@ export function createProcessesExtension(options = {}) {
         ),
         id: Type.Optional(
           Type.String({
-            description: "Process id from start or list. Required for output and stop.",
+            description: "Process id from start or list. Required for output, stop and watch.",
           }),
         ),
         status: Type.Optional(
@@ -354,6 +394,13 @@ export function createProcessesExtension(options = {}) {
         tailLines: Type.Optional(
           Type.Number({
             description: "Maximum trailing lines. Only for output; defaults to 200.",
+          }),
+        ),
+        watch: Type.Optional(
+          Type.Array(Type.String({ maxLength: 200 }), {
+            maxItems: 20,
+            description:
+              "Log keywords that wake the session when their text appears in the output, e.g. error or ready. Only for start and watch. Case-insensitive substring match; each keyword reports once.",
           }),
         ),
       }),
@@ -367,12 +414,46 @@ export function createProcessesExtension(options = {}) {
             command,
             name: readString(params, "name") || undefined,
             cwd: readString(params, "cwd") || ctx?.cwd,
+            watch: readWatchPatterns(params),
           });
           publishAll();
-          return textResult(`Started background process ${row.id} (${row.name}): ${row.command}`, {
-            action,
-            process: row,
-          });
+          const watching = (row.watchers ?? []).filter((watcher) => watcher.armed).map((w) => w.pattern);
+          const watchNote = watching.length
+            ? `\nWatching for: ${watching.join(", ")} (each keyword reports once).`
+            : "";
+          return textResult(
+            `Started background process ${row.id} (${row.name}): ${row.command}${watchNote}`,
+            { action, process: row },
+          );
+        }
+
+        if (action === "watch") {
+          const id = readString(params, "id");
+          if (!id) return errorResult("process watch requires id.");
+          const patterns = readWatchPatterns(params);
+          if (patterns.length === 0) return errorResult("process watch requires watch keywords.");
+          const res = manager.watch(id, patterns);
+          publishAll();
+          if (!res.ok) {
+            if (res.reason === "finished") {
+              return errorResult(`Process ${id} already finished; start it again to watch its log.`);
+            }
+            if (res.reason === "stopping") {
+              return errorResult(`Process ${id} is stopping; arm log keywords after it is running again.`);
+            }
+            if (res.reason === "invalid_patterns") {
+              return errorResult("process watch requires non-empty watch keywords.");
+            }
+            if (res.reason === "watch_limit") {
+              return errorResult(`Process ${id} already watches the maximum of ${res.limit} keywords.`);
+            }
+            return errorResult(`Process ${id} not found.`);
+          }
+          const text =
+            (res.added as string[]).length > 0
+              ? `Watching process ${id} (${res.process.name}) for: ${(res.added as string[]).join(", ")}. Each keyword reports once.`
+              : `Process ${id} (${res.process.name}) is already watching: ${(res.alreadyArmed as string[]).join(", ")}.`;
+          return textResult(text, { action, ...res });
         }
 
         if (action === "list") {

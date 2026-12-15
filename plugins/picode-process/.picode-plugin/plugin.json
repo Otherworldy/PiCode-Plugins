@@ -1,6 +1,6 @@
 {
   "name": "picode-process",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "displayName": "Background Processes",
   "displayNameI18n": {
     "en-US": "Background Processes",

@@ -77,7 +77,19 @@ function createProcessDetail({ t, invoke, toast, isLive, statusLabel, statusIcon
     $("#glyph").innerHTML = statusIcon(row);
     $("#status").className = "pill " + tone;
     $("#status").textContent = statusLabel(row);
-    $("#meta").textContent = t("pid") + " " + (row.pid ?? "—");
+    // 已结束且从未命中的关键字不再展示：进程没了，监听也失效了。
+    const watchers = (Array.isArray(row.watchers) ? row.watchers : []).filter(
+      (w) => w && typeof w.pattern === "string" && (w.armed || w.matchedAt),
+    );
+    const clip = (text) => (text.length > 24 ? `${text.slice(0, 24)}…` : text);
+    const watchText = watchers
+      .slice(0, 2)
+      .map((w) => `${clip(w.pattern)}${!w.armed && w.matchedAt ? `(${t("watchHit")})` : ""}`)
+      .join(", ");
+    const watchMore = watchers.length > 2 ? ` +${watchers.length - 2}` : "";
+    $("#meta").textContent =
+      t("pid") + " " + (row.pid ?? "—") + (watchText ? ` · ${t("watch")} ${watchText}${watchMore}` : "");
+    $("#meta").title = watchers.map((w) => w.pattern).join(", ");
     $("#stop").hidden = !isLive(row);
     $("#stop").disabled = Boolean(row.stopping || row.status === "terminating");
     $("#stop span").textContent = t($("#stop").disabled ? "statusStopping" : "stop");

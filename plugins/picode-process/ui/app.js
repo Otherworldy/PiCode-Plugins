@@ -10,6 +10,8 @@
   };
   const esc = (s) =>
     String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  // 关键字最长 200 字符，徽标只展示开头，完整值在 title 里。
+  const clip = (text, max = 24) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
   const I18N = {
     "zh-CN": {
@@ -29,6 +31,7 @@
       disconnectedTitle: "未收到进程面板数据",
       disconnectedHint: "如果还开着旧版进程页或其他插件页面，请先关闭它们，再打开进程面板。",
       noStateHint: "页面已连到宿主，但扩展还没有返回这个会话的数据。",
+      watch: "监听", watchHit: "已命中",
       copy: "复制", copied: "已复制输出", copyEmpty: "还没有输出", copyFailed: "未能复制输出",
       lines: (n) => `${n} 行`, live: "实时", wrap: "换行", jump: "跳到最新",
       waiting: "等待输出…", noOutput: "没有输出",
@@ -58,6 +61,7 @@
       disconnectedTitle: "No process panel data received",
       disconnectedHint: "If an old process tab or another plugin page is open, close it before opening this panel again.",
       noStateHint: "The host is connected, but the extension hasn't returned data for this session.",
+      watch: "watch", watchHit: "matched",
       copy: "Copy", copied: "Output copied", copyEmpty: "No output yet", copyFailed: "Could not copy output",
       lines: (n) => `${n} lines`, live: "Live", wrap: "Wrap", jump: "Jump to latest",
       waiting: "Waiting for output…", noOutput: "No output",
@@ -266,8 +270,10 @@
     const now = Date.now();
     return normalizeState({
       processes: [
-        { id: "proc_1", name: "vite-dev", command: "npm run dev -- --port 5173", status: "running", running: true, startedAt: now - 158000, pid: 48213 },
-        { id: "proc_2", name: "worker", command: "node scripts/worker.mjs --queue billing", status: "running", running: true, startedAt: now - 52000, pid: 48390 },
+        { id: "proc_1", name: "vite-dev", command: "npm run dev -- --port 5173", status: "running", running: true, startedAt: now - 158000, pid: 48213,
+          watchers: [{ pattern: "ready in", armed: true, matchedAt: null }] },
+        { id: "proc_2", name: "worker", command: "node scripts/worker.mjs --queue billing", status: "running", running: true, startedAt: now - 52000, pid: 48390,
+          watchers: [{ pattern: "TypeError", armed: false, matchedAt: now - 41000 }] },
         { id: "proc_3", name: "tests", command: "npm test -- --watch=false", status: "completed", running: false, startedAt: now - 520000, endedAt: now - 478000, exitCode: 0, pid: 47120 },
         { id: "proc_4", name: "migrate", command: "npx prisma migrate deploy", status: "failed", running: false, startedAt: now - 900000, endedAt: now - 897000, exitCode: 1, pid: 46882 },
         { id: "proc_5", name: "storybook", command: "npm run storybook", status: "killed", running: false, startedAt: now - 1540000, endedAt: now - 1400000, stopOrigin: "user", pid: 46651 },
@@ -438,6 +444,20 @@
       el("span", "row-name", esc(p.name || p.id)),
       el("span", `pill ${tone}`, esc(statusLabel(p))),
     );
+    const watchers = Array.isArray(p.watchers) ? p.watchers.filter((w) => w && typeof w.pattern === "string") : [];
+    const armed = watchers.filter((w) => w.armed).map((w) => w.pattern);
+    const hit = watchers.filter((w) => !w.armed && w.matchedAt).map((w) => w.pattern);
+    // 已结束且从未命中的监听不展示：进程没了，关键字也不会再触发。
+    if (armed.length || hit.length) {
+      const label = armed.length
+        ? `${t("watch")} ${clip(armed[0])}${armed.length > 1 ? ` +${armed.length - 1}` : ""}`
+        : `${t("watchHit")} ${clip(hit[0])}`;
+      const pill = el("span", `pill ${armed.length ? "watch" : "watch-hit"}`, esc(label));
+      pill.title = watchers
+        .map((w) => `${w.pattern}${!w.armed && w.matchedAt ? ` (${t("watchHit")})` : ""}`)
+        .join(", ");
+      top.append(pill);
+    }
     const time = el("span", "row-time");
     time.dataset.elapsed = p.id;
     time.textContent = elapsedOf(p);

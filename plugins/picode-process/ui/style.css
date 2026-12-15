@@ -140,13 +140,16 @@ svg { display: block; flex-shrink: 0; }
   font-size: var(--text-ui-xs); font-weight: 500; white-space: nowrap;
 }
 .pill.run { --state-color: var(--color-success); }
-.pill.warn { --state-color: var(--color-warning); }
+.pill.warn, .pill.watch-hit { --state-color: var(--color-warning); }
 .pill.bad { --state-color: var(--color-destructive); }
-.pill:is(.run, .warn, .bad) {
+.pill:is(.run, .warn, .bad, .watch-hit) {
   color: var(--state-color);
   border-color: color-mix(in oklab, var(--state-color) 40%, transparent);
   background: color-mix(in oklab, var(--state-color) 10%, transparent);
 }
+/* 日志关键字监听：虚线徽标只做状态提示，不抢进程状态徽标的视觉权重。 */
+.pill.watch, .pill.watch-hit { font-family: var(--font-mono); }
+.pill.watch { border-style: dashed; }
 
 .empty, .list-empty { display: flex; flex-direction: column; gap: .5rem; padding: 1rem; }
 .empty { min-height: 100%; align-items: center; justify-content: center; text-align: center; }
