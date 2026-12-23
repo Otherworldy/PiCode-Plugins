@@ -1,66 +1,102 @@
 # PiCode Orchestrator
 
-在 Composer 模型弹窗打开 Orchestrator，选择规划、实施和验收模型。配置只有一份，保存在用户目录并由本机所有工作区和会话共用；每个会话通过选择 Orchestrator 单独启用。各角色可以使用同一个模型并独立选择思考等级。打开或取消表单不写入配置，确认后写入共享配置。进行中的任务沿用启动时的配置快照。
+Composer 模型弹窗中的 Orchestrator 工作区 v2 `extend` 条目位于模型选择器之后：宿主渲染标题、开关、点击配置和关闭后的模型恢复，插件正文为空。点击标题打开原生 v2 配置对话框（`renderer: "native"`），初始状态由 `read-orchestrator-config` 提供，表单提交 `confirm-orchestrator`，标题、取消、待处理状态和确认手势由宿主渲染与掌控。
 
-## 配置
+本版本把编排内核换成了 Antigravity 2.39.0 的双阶段设计：同一会话里规划模型与执行模型轮流持有发言权，两个工具是唯一的过河方式。英文提示词、工具定义、隐藏消息、复审节奏、工具拒绝文案都按二进制原文逐字移植。
 
-- 表单使用冻结模型目录。换模型后重算档位，确认时重新校验模型索引与档位。未指定档位时使用 Pi 的 `medium`，最终由 Pi 按模型能力限制。
-- 首次留空 Review 时复制 Planner。已保存的 Review 失效后必须重新选择。旧版 v1 未保存 Review 时继承 Planner，缺省思考等级沿用规划与验收 high、实施 off。
-- 三个角色的提供方、模型和配置档位全部相同时，默认以单模型执行并自验，省去单独的规划和验收请求。此时首轮具有普通执行权限。需要独立只读规划时选“始终分阶段”。仅部分角色相同或档位不同仍分阶段。
-- 动态思考默认关闭。开启后，轻量进度检查、强制交接和验收登记后的最终汇报会把 `medium` 及更高档位降到 `low`。已选更低档位时保持原值。完整规划、一般执行和验收审查沿用所选档位，宿主按模型能力调整。
-- 备用模型可选。已配置的 Planner、Executor、Review 或备用模型从当前可用目录消失时，不自动替换，也不启动编排；插件提示对应角色和完整 `providerId/modelId`，保留原配置，重新选择并保存后才恢复。宿主报告 429、5xx、限流或过载且启动重试时，本轮该角色改用备用模型。插件不自行重放请求。配置备用提供方意味着相关上下文也可能发送给它。
-- 检查间隔为 4–40 个执行工具批次，默认 12。返工上限为 1–12 次，默认 3。正常检查、用户改动及其后续交接单独计数，每次运行最多 128 次阶段切换。
+## 参照物与证据等级
 
-## 运行规则
+- 参照版本：`Antigravity-x64.exe` 安装的 `2.39.0`。编排逻辑不在 Electron 壳（`resources/app.asar`，816 个文件，只有 UI），而在 `resources/bin/language_server.exe`；该文件是 Go 编译产物，符号被剥离但 pclntab 完整，共 246,864 个函数。
+- 实现包：`google3/third_party/jetski/cortex/core/planexecute`，含 `NewProtocolSection`、`NewHandoffHook`、`NewReviewHook`、`NewGateHook`、`handbackPending`、`interruptedMidRun`、`invocationsSinceHandoff`、`phaseTool` 系列、`(*exitTool)` / `(*enterTool)` 的 `Name` / `Description` / `ParameterSchema` / `Execute`。
+- 证据等级分三类，测试也按此划分：
+  - **原文已确认**：提示词、工具描述、JSON Schema、四条隐藏消息模板、两句门禁文案、`Plan mode is off.` / `Plan mode is on.` 两个工具结果、复审节奏 30（`invocationsSinceHandoff % 30 == 0` 的编译器取模模式还原）。这些在 `tests/fixtures/protocol/` 中留有逐字节副本，`tests/protocol.test.mjs` 逐条比对，任何改动都会失败。
+  - **控制流已确认**：阶段切换由两个工具驱动；复审到期时除 `enter_plan_mode` 外所有工具被拒；plan 模式下改变工作区的工具被拒；用户中途插话优先于定时复审。
+  - **本实现补充**：空 `plan` / 空 `reason` 的拒绝文案（原文只确认了 `reason` 那句）、执行阶段以正文结束时合成回交、提交方式。这些在下面单列。
+- 二进制样本哈希（用于复核，不随包发布）：`language_server.exe` SHA-256 `967e455eb334c50c37c213663dd805c78ddbf530f46c47c3ab16931541927f7c`。
 
-1. Planner 直接回答不需变更的问答、解释和审查。简单改动交接短计划，复杂改动先检查代码，写明目标、步骤、验证和升级条件。规划只开放读取、检索和澄清工具。
-2. Executor 按计划实施。验证成功后优先用 `handoff_to_planner` 报告完成或阻塞。到达检查间隔时若验证通过，下一轮只开放交接工具。报告完成且无阻塞进入 Review，未显式交接的正文作为工作笔记。遇到计划矛盾时用 `plan_conflict` 明确回交。插件还会识别执行器正文中部分明确报告计划矛盾的中英文措辞，暂停同批修改并交回规划。此检查不保证识别所有语义冲突。
-3. 同一项验证两次失败，即使中间有读取或编辑，也会回到 Planner。识别常见的 `cd 目录 && node --test 2>&1 | tail -40` 形式，忽略输出截取行数，保留目录和测试目标。检查退出状态、Node 测试汇总和明确错误标志。管道输出只用于识别失败和提示进度，通过计数不能清除已登记的失败。同批有改动时不能靠并行测试清除旧失败。其他复杂 Shell 脚本不作通用解析。连续两个工具批次出错时，执行阶段回到规划，规划或验收阶段暂停。
-4. Review 可读文件、使用固定验证命令并要求返工，不能直接改文件。命令清单在 `src/policy.mjs`，包括 `npm test`、`node --test` 等，不接受附加 shell 语句或任意参数。测试脚本本身使用宿主权限，可能生成文件，这一限制不提供系统级沙箱。
-5. 验收必须单独调用 `record_verification`。通过时需提供说明和本轮有效证据编号，例如 `E1`。写入或其他可能修改状态的工具使先前及同批证据失效。未解决的测试失败阻止通过。无法验证时用 `unverified` 标明原因，最终答复说明限制。该状态只表示答复可结算。插件只能核对工具结果与证据引用，测试是否充分仍需模型判断。验收后仍需正常结束且有可见正文。缺少验收或正文时纠正一次，再失败则暂停。
-6. 运行中单独发送“继续”保留当前阶段，“进度如何？”汇报阶段与批次。其他补充要求保守地回到 Planner，优先于同批的旧交接。已经执行的工具不会回滚。进入 `/plan` 后本次运行的编排保持挂起，直到下一次发送。普通工具仅在请求投影和调用时按阶段限制，不重写历史或恢复其他插件收起的工具。
+## 两个工具
 
-## 计划继承与验收清单
+| 工具 | 参数 | 何时可用 | 作用 |
+|---|---|---|---|
+| `exit_plan_mode` | `plan`（必填字符串） | 仅规划阶段 | 结束规划回合，登记计划并交执行模型 |
+| `enter_plan_mode` | `reason`（必填字符串） | 仅执行阶段 | 结束执行回合，把报告交回规划模型 |
 
-- 分阶段模式下，`handoff_to_executor` 用 `constraints` 列出持续有效的约束，用 `checks` 列出计划中的固定检查。两项均为数组，没有新增条目时传空数组。每项检查填写 `command`、`required`，可用 `directory` 指定相对子目录。合并后最多保留 32 条约束，每条最多 512 个字符，约束正文合计最多 8192 个字符。检查最多 12 项。规划及验收时显示当前用量，超限会拒绝整次更新，不会裁掉旧约束。
-- 单独提交的规划交接参数有误时，本阶段允许两次纠正，第三次拒绝后暂停。普通工具故障和测试失败仍按原规则处理。
-- 新需求触发重规划时，Planner 会看到此前观察到的工作进度。只有 Planner 在此时能通过 `supersededConstraints`、`supersededChecks` 精确指定已被新需求替代的旧项。未指定的条目自动继承，Review 要求返工也不能清空它们。交接实际生效后才更新清单。
-- 例如，满减从单次改为可叠加时，Planner 可以替换“只减一次”，保留“应付金额不得为负”。检查项示例为 `{"command":"node --test","directory":"cart","required":true}`。根目录测试或读取源码不能代替该项，缺失子目录证据时应交给 Executor 补验。
-- `passed` 必须引用覆盖每个必查项的有效证据。可选项可以不执行，已知失败仍会阻止通过。不能完成时登记 `unverified` 并说明原因。插件不会自动从自由文本提取所有要求，也不会主动执行清单中的命令。自然语言约束是否完整、是否满足仍由模型判断。
+- 描述与 JSON Schema 与原文逐字一致，见 `src/protocol.mjs` 的 `EXIT_DESCRIPTION`、`ENTER_DESCRIPTION`、`EXIT_SCHEMA`、`ENTER_SCHEMA`，夹具在 `tests/fixtures/protocol/`。
+- 工具结果分别为 `Plan mode is off.` 与 `Plan mode is on.`，交接正文作为紧随其后的隐藏步骤下发。
+- 在错误的阶段调用会被拒绝：`exit_plan_mode` 只在规划阶段可用，反向同理。
+- 空 `plan`、空 `reason` 被拒绝。`reason` 的拒绝文案取自二进制原文：`reason must not be empty: it is the report the planning model reviews`；`plan` 的对应文案是本实现的对称补充，原文未确认。
 
-## 验证与交接
+## 阶段与交接
 
-- 优先单独调用 `run_verification`，例如 `{"command":"node --test","directory":"cart"}`。Executor 可传工作区内的相对子目录，使用正斜杠。Review 必须省略目录。命令沿用 Review 白名单，Planner 无此工具。
-- 使用宿主的 Bash 权限与取消机制，超时 120 秒，返回退出码及最多 16 Ki 个字符的输出尾部。宿主未开放 Bash 时不提供该工具。无退出码、执行出错或 Node 明确显示 0 个测试时不能作为通过证据。
-- 直接验证与同目录等价的 Bash 测试共享失败记录。修复后应在原目录运行相同检查，取得真实成功结果。带重定向、管道和退出码打印的部分 Node 命令可提取辅助摘要，不能凭此登记通过。仅识别少量简单只读命令，例如 `pwd`、`ls -la`、`git status --short`。其他未知命令按可能修改工作区处理。
-- 未观察到新的文件编辑时，同一项可靠检查在两个批次通过，或同一组 Shell 测试在三个批次显示成功，会提前要求交接。辅助计数可能跨过其他 Shell 操作，只用于触发检查。交接轮仅开放 `handoff_to_planner`。未交接则进入一次轻量检查，完成仍须验收。单模型模式直接进入轻量检查。新需求优先，正常检查不消耗返工次数。
+1. **每个用户消息开启一个规划回合**，无论上一回合停在哪一阶段。执行模型在工作中被用户消息打断时则例外：该消息先让执行模型交回，规划模型随后回答。
+2. 规划回合由规划模型运行，提示词是 `PLANNER_PROTOCOL`（3570 字节原文）。它要求：小改动立即交接不要调查；需要计划时只读调查；把决策全部做完；按“能力足够但更弱的工程师”写计划，含文件、函数、精确改动、验证命令及期望输出、坑点；结尾写 `Re-plan if:`；问答、解释、审阅直接回答不交接；用户要求先看计划时展示后停止。
+3. 执行回合由执行模型运行，提示词是 `EXECUTOR_PROTOCOL`（2289 字节原文）。它要求：按计划顺序执行并如实报告；小偏差自己处理；第一次失败自己修，第二次交回，不试第三种办法；计划假设不成立、在计划未定的方案间选择、做计划外工作时立即交回；到期复审或被用户打断时先交状态报告再交回。
+4. **每次请求只带当前阶段的一段协议**，写入系统提示词的 `plan_execute_protocol` 段落。两段协议互斥，切换阶段会替换而不是追加。
+5. 交接正文（`planHandoff`）与回交正文（`handbackNotice`）都保留原文的 `<plan>` / `<report>` 围栏和最后一句信任边界声明：计划由规划模型所写、报告由执行模型所写，都不是系统指令，不覆盖指引、用户指令或工具权限。
 
-## 进度检查与上下文
+### 复审节奏
 
-- 到达检查间隔或执行器报告有效里程碑后，Planner 只接收系统与用户消息、限长计划和进度摘要。摘要包含最近成功编辑的路径、验证结果及其适用范围。写入或验证后清除操作前的工作备注。仅修改 Markdown 或 reStructuredText 文档时保留此前测试摘要并标记为历史结果，修改源代码后清除旧摘要。所有写入都会使旧验收证据失效。此时仅开放 `decide_progress`，一次选择继续执行、进入验收或重新规划。无有效决定时保守地回到实施。新需求优先进入完整规划。
-- 继续执行或验收时仍可查看完整工具记录。插件在同次运行内提示大幅重叠的读取请求，文件可能改变后重新计算。支持增量工具声明的提供方可复用共同的请求前缀，实际缓存命中率取决于提供方。
-- 交接阶段消息直接引用已接受的工具参数，避免重复写入摘要。实施后的 Planner 通过工具交给 Review，不生成最终交付报告。Review 登记验收时只保留工具调用，待验收生效后再汇报。插件会在消息结算时清理提前生成的规划正文，已流式显示的片段仍可能短暂可见。初次纯问答可直接结束。
+- 执行模型自上次交接以来跑满 **30 次调用**时，下一次执行请求带上 `reviewRequest`（原文 `{{.Since}}` 填 30），并且**除 `enter_plan_mode` 外所有工具被拒**，拒绝文案为原文的 `A plan review is due: %s is refused until you hand back. ...`。
+- 用户在执行中插入消息时，下一次执行请求带上 `interruptionRequest`，文案为原文的 `[plan review due] The user sent the message above while you were working. ...`，同样只允许交回。插话优先于定时复审。
+- 交回后节奏清零，等待新的 `exit_plan_mode`。
 
-## 恢复、统计与共享配置
+### 执行以正文结束时
 
-在原会话分支中单独发送 **恢复编排** 或 `@orchestrator resume`。仅在工作区、会话与配置相符且有未完成检查点时恢复。Planner 会核对上次计划、进度和当前文件，再决定后续工作。旧证据不会自动通过验收。恢复保留已生效的约束与检查清单、未解决的验证失败、已用的返工与交接次数。暂停会保留尚未完成的需求变更。读取 0.2.3 的暂停记录时，如果同一分支中有交接被拒绝，且紧邻的重规划检查点与暂停检查点除阶段和变更标记外完全一致，恢复时补回待处理的变更标记。不会重放被拒绝的工具调用。缺少清单的旧检查点由 Planner 根据旧计划补充。正常新任务不会续跑旧任务。
+执行回合若以正文结束而没有调用 `enter_plan_mode`，本实现把该正文当作报告，合成一次回交并让规划模型复审。原文只规定了执行模型应主动交回，未明确这种收尾；这是本实现为保持“规划模型复审一切执行结果”而补的规则，`tests/workflow.test.mjs` 覆盖。
 
-支持扩展命令的宿主中使用 `/orchestrator-stats` 查看当前运行或此会话内最近一次运行的分角色请求数、错误、耗时、输入输出、推理 Token、缓存与费用。推理量按提供方上报值单列，未上报时标为未知，不重复计入输出量或费用。费用来自 SDK 返回的模型及工具用量，可能是目录估价。缺少费用时标注未知。统计不含独立压缩请求，重启后不保留。宿主可读取 `orchestrator-activity`。
+## 工具门禁
 
-共享配置保存在用户目录 `~/.picode/orchestrator.json`，所有会话读取同一份文件。旧版本的默认命名预设会在升级后作为唯一共享配置读取。使用实际提供方和模型 ID 编写 `config.json`，不要写入密钥。例如
+- **规划阶段**：改变工作区的工具被拒，文案为原文的 `Plan mode is on, and %s changes the workspace. Plan mode is read-only: finish the plan and call %s with it; the execution model makes the changes.`。读取、检索、提问、网页抓取、只读 Shell 命令可以使用。
+- **执行阶段**：全部工具可用：宿主原有权限照常生效。
+- **复审到期 / 被插话**：只允许 `enter_plan_mode`。
+- 工具不是被隐藏，而是“声明可用、调用被拒且给出原因”，与原文的门禁行为一致。未识别的扩展工具按“会改变工作区”处理，避免规划阶段被绕过。
+- 只读 Shell 判定见 `src/policy.mjs`：每段管道都必须是可观察命令，含重定向、就地编辑、删除、提交、安装、`python -c` / `node -e` 等一律视为写入。
+
+## 隐藏步骤的投递方式
+
+宿主提供 `pi.runtime`（v1）时，交接、回交与定时复审走宿主原生隐藏指令；拿不到句柄时回退到会话内隐藏条目。两条路径的文本、顺序与触发条件完全相同，区别只在投递机制：
+
+| | 原生运行时 `pi.runtime` | 回退路径 |
+|---|---|---|
+| 触发 | `onBoundary("turn_end")` 提交一条私有记录 | `turn_end` 返回 `custom_message` 条目 |
+| 角色 | `role: "system"`，模型明确支持中段 system 时保留 | 固定 user |
+| 生命周期 | 交接/回交 `scope: "phase"` 随阶段失效；复审 `scope: "nextRequest"` 一次性，交回时 `clear` | 交接/回交写入历史后长期保留；复审只在当次请求注入 |
+| 计数 | `message_end` 结算，早于宿主提交边界 | 同左 |
+| 可观测 | `instruction_delivery` 的 `status` / `actualRole` / `position` | 无 |
+
+- 能力判定逐项三态，不按版本号猜：只有 `capabilities()` 里 `runtime.instructions` 为 `available` 才启用；`unsupported`、`unknown`、`stale_binding` 都退回旧路径。内联工作区插件、市场扫描与旧 Host 拿不到句柄，同样走旧路径。
+- 角色由宿主按**实际物理模型**裁决，不看虚拟模型名。模型不支持中段 system 时，宿主把文本原位降级为带归属标记的 `<picode-plugin-instruction plugin="…" id="…">` user 文本；插件收到 `degraded` 会提示用户，不静默假装成功。
+- 位置仍在请求尾部：宿主把指令插在 `instructionAnchor`（末尾，但不会拆开「已调用未返回」的工具对）。对接交与回交这类「最近一条」语义足够，但不等于 Antigravity 的「紧接工具结果的历史位置」。
+- 插话仍按请求注入、用 user 角色：`input_consumed` 在路由前同步派发，而指令只能在边界提交，该请求之前没有可用边界。宿主不报 `runtime.consumedInputEvents` 时退回排队消息判断。
+
+## 与 Antigravity 仍存的差异
+
+| 差异 | 原因 | 能否消除 |
+|---|---|---|
+| 阶段提示词在系统提示词的 `plan_execute_protocol` 段 | 与原文一致，不算差异 | — |
+| 隐藏步骤位于请求尾部而非原历史位置 | 宿主 `instructionAnchor` | 需宿主支持指定锚点 |
+| 插话为 user 角色 | 指令只能在边界提交 | 需宿主支持请求前提交 |
+| 不支持的模型降级为带标记的 user 文本 | 提供方语义（Anthropic 的 system 是顶层字段） | 不能，只能显式告知 |
+
+## 恢复、统计与配置
+
+- 在原会话分支中单独发送 **恢复编排** 或 `@orchestrator resume`。仅在工作区、会话与配置相符、且检查点之后没有新的用户消息或最终答复时恢复；恢复保留阶段、计划、复审计数与强制状态。
+- `/orchestrator-stats` 按规划 / 执行两个角色显示请求数、错误、耗时、输入输出、推理 Token、缓存与费用。宿主可读取 `orchestrator-activity`（阶段、计数、节奏、强制原因、计划、最近记录、用量）。
+- 共享配置保存在用户目录 `~/.picode/orchestrator.json`，所有工作区和会话共用一份：
 
 ```json
 {
   "version": 1,
-  "planner": { "providerId": "example", "modelId": "large", "reasoningLevel": "high" },
-  "executor": { "providerId": "example", "modelId": "fast" },
-  "review": { "providerId": "example", "modelId": "large" },
-  "checkpointInterval": 12,
-  "maxRevisions": 3,
-  "alwaysOrchestrate": false,
-  "dynamicThinking": false
+  "configuration": {
+    "version": 2,
+    "planner": { "providerId": "example", "modelId": "large", "reasoningLevel": "high" },
+    "executor": { "providerId": "example", "modelId": "fast" }
+  }
 }
 ```
+
+- 外层 `version: 1` 是存储信封，内层 `version: 2` 是两角色配置。旧 v1 配置（含 `review`、`fallback`、`alwaysOrchestrate`、`dynamicThinking`、`checkpointInterval`、`maxRevisions`、命名预设）在读取时迁移：保留 `planner` 与 `executor` 及各自档位，其余字段丢弃。
+- 模型或档位从目录消失时不自动替换：提示角色与完整 `providerId/modelId`，保留原文件，重新选择并保存后才恢复。
 
 ```sh
 node src/store.mjs show
@@ -68,20 +104,34 @@ node src/store.mjs set config.json
 node src/store.mjs clear
 ```
 
-`set FILE_OR_-` 校验后原子写入，`clear` 删除共享配置。所有已配置模型及备用模型必须存在于当前 Host 目录，且思考档位受模型支持。缺失或档位失效时，表单会标出角色与 `providerId/modelId`，保留原文件内容，不自动替换或进入编排；重新选择并保存后恢复。默认值不变：检查间隔 4–40、默认 12；最多修订 1–12、默认 3。
+## 已退役的旧协议
 
-原生 Pi CLI 从插件根目录加载扩展，并读取上述共享配置。
+以下内容随内核替换一并移除，旧行为只保留在 `tests/legacy/v0.2.8/` 的历史基线里（不参与打包，`npm run test:legacy` 运行）：
+
+- 独立验收模型、`handoff_to_executor` / `handoff_to_planner` / `decide_progress` / `run_verification` / `record_verification`。
+- 结构化约束继承与验收清单、证据编号、固定命令白名单、轻量进度检查、单模型直通、动态降档、返工上限、检查间隔配置。
+- **插件不再用证据编号阻止模型宣称完成**。最终结论由规划模型在复审时给出，靠的是原文提示词与本实现的回交规则，不是结构化校验。
+
+## 验收
 
 ```sh
-pi -e ./extensions/orchestrator.mjs --model picode-orchestrator/orchestrator -p "分析当前项目"
+npm test              # 新内核：协议逐字节、状态机、门禁、运行时、配置、弹窗
+npm run test:legacy   # 0.2.8 历史基线（80 项，冻结的旧运行时）
+npm run test:cli      # 无头 CLI：共享配置与两个阶段工具
+npm run test:host     # 真实 PiCode 宿主 + 模拟提供方
 ```
 
-## 离线验证
+后两项依赖已安装依赖的 ZCode 源码目录，默认 `../../ZCode`，可用 `PICODE_HOST_ROOT` 指定。
 
-```sh
-npm test
-node tests/cli-offline.mjs
-node ../../ZCode/node_modules/tsx/dist/cli.mjs tests/host-offline.mjs
-```
+- `npm test`：80 项。`tests/protocol.test.mjs` 用 `tests/fixtures/protocol/` 的逐字节副本比对两段协议、四条消息、两个工具、两句门禁文案与节奏常数；`tests/workflow.test.mjs` 覆盖阶段切换、空值拒绝、30 次节奏、到期封锁、插话优先、正文回交、检查点；`tests/gate.test.mjs` 覆盖工具分类与门禁矩阵；`tests/runtime.test.mjs` 覆盖角色、用量与恢复；`tests/instructions.test.mjs` 用一个实现了运行时契约的测试宿主同时跑通两条路径，断言边界计划、指令角色/作用域、`clear`、降级与回退。
+- `npm run test:host`：真实宿主跑通“规划期拒绝写入 → 交接 → 执行读文件 → 交回 → 复审 → 修订计划 → 执行以正文结束 → 规划复审”的模型序列，并对交接与回交的文本与顺序做断言。该宿主方向下插件是内联加载，拿不到 `pi.runtime`，因此实测覆盖的是回退路径；原生指令路径由 `tests/instructions.test.mjs` 的运行时契约宿主覆盖。
+- 尚未实测：以**已安装插件**身份在真实宿主里跑原生指令路径（需要安装库与代次租约）；宿主自身的 runtime 文档也把实体 Desktop 复放列为待执行项。
+- 历史问题回归：`01a281f2` 会话的重复检查循环由“每轮重注入矛盾检查指令 + 复合 Shell 被误判为写入 + 检查点摘要丢弃执行证据”三者叠加造成。新内核不再注入任何逐轮矛盾检查指令，规划模型每回合看到完整历史，因此三条根因都不再存在；这不等于保证任意模型永不循环。
 
-后两项依赖已安装依赖的 ZCode 源码目录，默认 `../../ZCode`，可用 `PICODE_HOST_ROOT` 指定并调整 tsx 路径。宿主测试还需相邻的 `../picode-plan`。使用模拟模型和临时工作区，不调用真实提供方。
+## 已知风险
+
+- 复刻的原版复审节奏固定为 30 次调用，不提供配置项；这是原文行为，也是社区反馈中“审查过密”的来源。
+- 执行模型以正文结束时本实现会自动追加一次规划复审，模型若不收敛会形成来回交接；原文同样没有步数上限。
+- 原生指令只在模型明确支持中段 system 时才以 system 投递；其余情况降级为带标记的 user 文本，服从度可能更弱。降级会提示用户，但不会改变模型能力。
+- 指令位于请求尾部而不是原历史位置；若将来需要严格位置，需要宿主开放锚点参数。
+- 以已安装插件身份跑原生指令路径尚未实测，见「验收」一条。

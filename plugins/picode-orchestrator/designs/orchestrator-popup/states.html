@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>弹窗状态 · 重新设计</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-page="states">
+<main class="gallery-page">
+  <header class="gallery-head">
+    <div>
+      <h1>模型弹窗 · 状态与边界</h1>
+      <p>插件入口只占用模型下方一行，未配置时保持中性；运行中显示阶段与角色链，备用接管和窄屏都保持可读。</p>
+    </div>
+    <div class="links">
+      <a class="navlink" href="index.html">聊天 / 弹窗</a>
+      <a class="navlink" href="config.html">配置弹窗</a>
+    </div>
+  </header>
+
+  <div class="gallery">
+    <article class="card">
+      <div class="card-head"><b>A · 未配置</b><span>默认形态</span></div>
+      <div class="stagebox">
+        <div class="model-popup static">
+          <div class="think">
+            <div class="think-head"><span class="think-title">思考等级</span><span class="think-current"><output>中</output></span></div>
+            <input class="range" type="range" min="0" max="4" value="2" style="--fill:50%" aria-label="思考等级" tabindex="-1">
+            <div class="scale" aria-hidden="true"><span>默认</span><span>低</span><span class="on">中</span><span>高</span><span>最高</span></div>
+          </div>
+          <div class="divider"></div>
+          <div class="popup-head"><span>模型</span><span class="rule"></span><span class="badge">单模型</span></div>
+          <div class="row model-row" aria-pressed="true">
+            <span class="row-glyph" aria-hidden="true">◇</span>
+            <span class="row-main"><span class="row-title"><span class="t">gpt-6.3-astra</span></span><span class="row-sub">lens · hub · 1M 上下文</span></span>
+            <span class="row-trail"><span class="check">✓</span></span>
+          </div>
+          <div class="divider"></div>
+          <div class="popup-head"><span>插件</span><span class="rule"></span><span class="badge">1</span></div>
+          <div class="row plugin-row" data-on="false">
+            <a class="plugin-open" href="config.html" aria-label="配置 Orchestrator 模式">
+              <span class="row-glyph plugin-glyph" aria-hidden="true">⇄</span>
+              <span class="row-main"><span class="row-title"><span class="t plugin-title">Orchestrator 模式</span><span class="tag">未启用</span></span><span class="row-sub">规划、实施与验收模型</span></span>
+              <span class="chev big" aria-hidden="true"></span>
+            </a>
+            <label class="switch"><input type="checkbox" aria-label="启用 Orchestrator 模式"><i aria-hidden="true"></i></label>
+          </div>
+          <div class="popup-foot"><span class="keys"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span></span><a class="link" href="config.html">去配置 ›</a></div>
+        </div>
+      </div>
+      <p class="card-note">开关负责启用；未启用时标签保持中性，点击插件行仍可打开配置。</p>
+    </article>
+
+    <article class="card">
+      <div class="card-head"><b>B · 运行中</b><span>阶段可见</span></div>
+      <div class="stagebox">
+        <div class="model-popup static">
+          <div class="think">
+            <div class="think-head"><span class="think-title">思考等级</span><span class="think-current"><output>最高</output></span></div>
+            <input class="range" type="range" min="0" max="4" value="4" style="--fill:98%" aria-label="思考等级" tabindex="-1">
+            <div class="scale" aria-hidden="true"><span>默认</span><span>低</span><span>中</span><span>高</span><span class="on">最高</span></div>
+          </div>
+          <div class="divider"></div>
+          <div class="popup-head"><span>模型</span><span class="rule"></span><span class="badge">单模型</span></div>
+          <div class="row model-row" aria-pressed="false">
+            <span class="row-glyph" aria-hidden="true">◇</span>
+            <span class="row-main"><span class="row-title"><span class="t">gpt-6.3-astra</span></span><span class="row-sub">切换后将关闭编排</span></span>
+            <span class="row-trail"><span class="chev big" aria-hidden="true"></span></span>
+          </div>
+          <div class="divider"></div>
+          <div class="popup-head"><span>插件</span><span class="rule"></span><span class="badge">1</span></div>
+          <div class="row plugin-row" data-on="true" aria-current="true">
+            <a class="plugin-open" href="config.html" aria-label="配置 Orchestrator 模式">
+              <span class="row-glyph plugin-glyph" aria-hidden="true">⇄</span>
+              <span class="row-main"><span class="row-title"><span class="t plugin-title">Orchestrator 模式</span><span class="tag run">运行中 · Executor</span></span><span class="row-sub">gpt-6.3-astra · sonnet-4.6 · gpt-6.3-astra</span></span>
+              <span class="chev big" aria-hidden="true"></span>
+            </a>
+            <label class="switch"><input type="checkbox" checked aria-label="启用 Orchestrator 模式"><i aria-hidden="true"></i></label>
+          </div>
+          <div class="popup-foot"><span class="keys"><span><kbd>Esc</kbd> 关闭</span></span><a class="link" href="config.html">查看配置 ›</a></div>
+        </div>
+      </div>
+      <p class="card-note">运行中只显示当前阶段与角色模型，不在弹窗里堆叠操作按钮。</p>
+    </article>
+
+    <article class="card">
+      <div class="card-head"><b>C · 备用接管</b><span>异常提示</span></div>
+      <div class="stagebox">
+        <div class="model-popup static">
+          <div class="think">
+            <div class="think-head"><span class="think-title">思考等级</span><span class="think-current"><output>高</output></span></div>
+            <input class="range" type="range" min="0" max="4" value="3" style="--fill:74%" aria-label="思考等级" tabindex="-1">
+            <div class="scale" aria-hidden="true"><span>默认</span><span>低</span><span>中</span><span class="on">高</span><span>最高</span></div>
+          </div>
+          <div class="divider"></div>
+          <div class="popup-head"><span>模型</span><span class="rule"></span><span class="badge">单模型</span></div>
+          <div class="row model-row" aria-pressed="false">
+            <span class="row-glyph" aria-hidden="true">◇</span>
+            <span class="row-main"><span class="row-title"><span class="t">gpt-6.3-astra</span></span><span class="row-sub">切换后将关闭编排</span></span>
+            <span class="row-trail"><span class="chev big" aria-hidden="true"></span></span>
+          </div>
+          <div class="divider"></div>
+          <div class="popup-head"><span>插件</span><span class="rule"></span><span class="badge">1</span></div>
+          <div class="row plugin-row" data-on="true" aria-current="true">
+            <a class="plugin-open" href="config.html" aria-label="配置 Orchestrator 模式">
+              <span class="row-glyph plugin-glyph" aria-hidden="true">⇄</span>
+              <span class="row-main"><span class="row-title"><span class="t plugin-title">Orchestrator 模式</span><span class="tag warn">备用已接管</span></span><span class="row-sub">gpt-6.3-astra 限流 → sonnet-4.6 承接</span></span>
+              <span class="chev big" aria-hidden="true"></span>
+            </a>
+            <label class="switch"><input type="checkbox" checked aria-label="启用 Orchestrator 模式"><i aria-hidden="true"></i></label>
+          </div>
+          <div class="popup-foot"><span class="keys"><span>本轮不改写配置</span></span><a class="link" href="config.html">调整备用 ›</a></div>
+        </div>
+      </div>
+      <p class="card-note">异常状态使用暖色标签说明原因，不改变已保存的配置。</p>
+    </article>
+
+    <article class="card">
+      <div class="card-head"><b>D · 无插件</b><span>零占用</span></div>
+      <div class="stagebox">
+        <div class="model-popup static">
+          <div class="think">
+            <div class="think-head"><span class="think-title">思考等级</span><span class="think-current"><output>默认</output></span></div>
+            <input class="range" type="range" min="0" max="4" value="0" style="--fill:1%" aria-label="思考等级" tabindex="-1">
+            <div class="scale" aria-hidden="true"><span class="on">默认</span><span>低</span><span>中</span><span>高</span><span>最高</span></div>
+          </div>
+          <div class="divider"></div>
+          <div class="popup-head"><span>模型</span><span class="rule"></span><span class="badge">单模型</span></div>
+          <div class="row model-row" aria-pressed="true">
+            <span class="row-glyph" aria-hidden="true">◇</span>
+            <span class="row-main"><span class="row-title"><span class="t">gpt-6.3-astra</span></span><span class="row-sub">lens · hub · 1M 上下文</span></span>
+            <span class="row-trail"><span class="check">✓</span></span>
+          </div>
+          <div class="popup-foot"><span class="keys"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Esc</kbd> 关闭</span></span></div>
+        </div>
+      </div>
+      <p class="card-note">没有插件贡献时，弹窗不出现空标题和分隔线，也不预留高度。</p>
+    </article>
+
+    <article class="card">
+      <div class="card-head"><b>E · 窄屏 300px</b><span>长名称与焦点</span></div>
+      <div class="stagebox narrowbox">
+        <div class="model-popup static narrow">
+          <div class="think">
+            <div class="think-head"><span class="think-title">思考等级</span><span class="think-current"><output>最高</output></span></div>
+            <input class="range" type="range" min="0" max="4" value="4" style="--fill:98%" aria-label="思考等级" tabindex="-1">
+            <div class="scale" aria-hidden="true"><span>默认</span><span>低</span><span>中</span><span>高</span><span class="on">最高</span></div>
+          </div>
+          <div class="divider"></div>
+          <div class="popup-head"><span>模型</span><span class="rule"></span><span class="badge">单模型</span></div>
+          <div class="row model-row" aria-pressed="false">
+            <span class="row-glyph" aria-hidden="true">◇</span>
+            <span class="row-main"><span class="row-title"><span class="t">claude-sonnet-4.6-enterprise</span></span><span class="row-sub">anthropic · enterprise</span></span>
+            <span class="row-trail"><span class="chev big" aria-hidden="true"></span></span>
+          </div>
+          <div class="divider"></div>
+          <div class="popup-head"><span>插件</span><span class="rule"></span><span class="badge">1</span></div>
+          <div class="row plugin-row" data-on="true" aria-current="true">
+            <a class="plugin-open demo-focus" href="config.html" aria-label="配置 Orchestrator 模式">
+              <span class="row-glyph plugin-glyph" aria-hidden="true">⇄</span>
+              <span class="row-main"><span class="row-title"><span class="t plugin-title">Orchestrator 模式</span><span class="tag run">运行中</span></span><span class="row-sub">规划 gpt-6.3-astra → 实施 sonnet-4.6</span></span>
+              <span class="chev big" aria-hidden="true"></span>
+            </a>
+            <label class="switch"><input type="checkbox" checked aria-label="启用 Orchestrator 模式"><i aria-hidden="true"></i></label>
+          </div>
+          <div class="popup-foot"><span class="keys"><span><kbd>Enter</kbd> 打开配置</span></span></div>
+        </div>
+      </div>
+      <p class="card-note">标题和模型名截断时保留状态标签；键盘焦点使用清晰的外描边。</p>
+    </article>
+  </div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

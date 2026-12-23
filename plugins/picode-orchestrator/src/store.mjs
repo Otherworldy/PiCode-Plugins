@@ -30,6 +30,8 @@ export function readConfiguration() {
   }
 }
 
+// The envelope stays version 1 so installed older builds still parse the file
+// and simply ignore the inner version 2 configuration after their own check.
 export function writeConfiguration(value) {
   const configuration = parseConfiguration(value);
   if (!configuration) throw Error("无效的 Orchestrator 配置。");

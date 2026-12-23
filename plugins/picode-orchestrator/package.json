@@ -1,7 +1,7 @@
 {
   "name": "picode-orchestrator",
-  "version": "0.2.5",
-  "description": "Coordinate planner, executor, and review models in one session through PiCode's native model menu and stage-aware routing.",
+  "version": "0.3.0",
+  "description": "Coordinate planning and execution models in one session through PiCode's native model menu and two-phase handoffs.",
   "license": "MIT",
   "type": "module",
   "private": true,
@@ -9,7 +9,10 @@
     "node": ">=24.14.0 <25"
   },
   "scripts": {
-    "test": "node --test \"tests/**/*.test.mjs\"",
+    "test": "node --test tests/*.test.mjs",
+    "test:legacy": "node --test tests/legacy/v0.2.8/tests/*.test.mjs",
+    "test:cli": "node tests/cli-offline.mjs",
+    "test:host": "node ../../../ZCode/node_modules/tsx/dist/cli.mjs tests/host-offline.mjs",
     "pack": "python scripts/pack.py"
   }
 }

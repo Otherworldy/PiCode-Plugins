@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orchestrator 配置弹窗 · 重新设计</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-page="config">
+<div class="app">
+  <aside class="rail" aria-label="会话导航">
+    <div class="brand"><span class="logo">π</span>PiCode</div>
+    <div class="rail-group">
+      <div class="rail-label">会话</div>
+      <a class="rail-item current" href="index.html"><i>◈</i><em>搜索页维护</em></a>
+      <a class="rail-item" href="index.html"><i>◇</i><em>结算页重构</em></a>
+      <a class="rail-item" href="index.html"><i>◇</i><em>插件市场联调</em></a>
+    </div>
+    <div class="rail-foot">
+      <a class="rail-item" href="config.html"><i>⚙</i><em>插件设置</em></a>
+    </div>
+  </aside>
+
+  <main class="stage">
+    <header class="topbar">
+      <h1>搜索页维护</h1>
+      <span class="meta">atlas-workspace</span>
+      <div class="links">
+        <a class="navlink" href="index.html">聊天 / 弹窗</a>
+        <a class="navlink active" href="config.html">配置弹窗</a>
+        <a class="navlink" href="states.html">弹窗状态</a>
+      </div>
+    </header>
+
+    <section class="thread" aria-label="对话">
+      <div class="thread-inner">
+        <div class="msg-user">给搜索结果添加空状态，并补一个测试。</div>
+        <div class="msg-agent">
+          <span class="avatar" aria-hidden="true">O</span>
+          <div class="bubble">
+            <p><b>Planner</b> 已勘察搜索页结构：结果列表由 <span class="mono">SearchResults</span> 渲染，当前没有空态分支。</p>
+            <p>已交接给 <b>Executor</b>，按计划实施并运行 <span class="mono">npm test</span>。</p>
+            <span class="tool-line"><i>✓</i>handoff_to_executor · 3 checks</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="dock">
+      <div class="composer">
+        <textarea aria-label="任务消息" rows="2">补一个空状态截图到 PR 描述里。</textarea>
+        <div class="composer-tools">
+          <button class="icon-btn" type="button" aria-label="添加附件">＋</button>
+          <button class="trigger" type="button" aria-expanded="false"><span class="glyph" aria-hidden="true">⇄</span><span class="name">Orchestrator</span><span class="chev" aria-hidden="true"></span></button>
+          <button class="send" type="button">发送 <span class="arrow" aria-hidden="true">↑</span></button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="scrim" aria-hidden="true"></div>
+<div class="modal-layer">
+  <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <header class="dlg-head">
+      <span class="dlg-icon" aria-hidden="true">⇄</span>
+      <div>
+        <h2 id="dlg-title">配置 Orchestrator</h2>
+        <p>仅作用于当前会话 · 切换分支后按该分支配置启动</p>
+      </div>
+      <a class="close" href="index.html" aria-label="关闭配置弹窗">×</a>
+    </header>
+
+    <div class="dlg-body">
+      <section class="block" aria-labelledby="roles-title">
+        <div class="block-head"><h3 id="roles-title">阶段模型</h3><span>三个角色可以使用同一个模型</span></div>
+        <div class="roles">
+          <div class="role">
+            <div class="role-head"><span class="dot planner" aria-hidden="true"></span><b>Planner</b><em>规划与验收</em></div>
+            <div class="role-fields">
+              <div class="select-wrap">
+                <select id="planner-model" aria-label="Planner 模型">
+                  <option value="gpt-6.3-astra" selected>gpt-6.3-astra · lens</option>
+                  <option value="sonnet-4.6">sonnet-4.6 · anthropic</option>
+                  <option value="gpt-6.3-flash">gpt-6.3-flash · lens</option>
+                </select>
+              </div>
+              <div class="seg" data-group="planner" role="group" aria-label="Planner 思考等级">
+                <button type="button" aria-pressed="false">默认</button>
+                <button type="button" aria-pressed="false">低</button>
+                <button type="button" aria-pressed="false">中</button>
+                <button type="button" aria-pressed="false">高</button>
+                <button type="button" aria-pressed="true">最高</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="role">
+            <div class="role-head"><span class="dot executor" aria-hidden="true"></span><b>Executor</b><em>实施与验证</em></div>
+            <div class="role-fields">
+              <div class="select-wrap">
+                <select id="executor-model" aria-label="Executor 模型">
+                  <option value="gpt-6.3-astra">gpt-6.3-astra · lens</option>
+                  <option value="sonnet-4.6" selected>sonnet-4.6 · anthropic</option>
+                  <option value="gpt-6.3-flash">gpt-6.3-flash · lens</option>
+                </select>
+              </div>
+              <div class="seg" data-group="executor" role="group" aria-label="Executor 思考等级">
+                <button type="button" aria-pressed="false">默认</button>
+                <button type="button" aria-pressed="false">低</button>
+                <button type="button" aria-pressed="false">中</button>
+                <button type="button" aria-pressed="true">高</button>
+                <button type="button" aria-pressed="false">最高</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="role">
+            <div class="role-head"><span class="dot review" aria-hidden="true"></span><b>Review</b><em>验收证据</em><span class="inherit">留空继承 Planner</span></div>
+            <div class="role-fields">
+              <div class="select-wrap">
+                <select id="review-model" aria-label="Review 模型">
+                  <option value="">继承 Planner</option>
+                  <option value="gpt-6.3-astra" selected>gpt-6.3-astra · lens</option>
+                  <option value="sonnet-4.6">sonnet-4.6 · anthropic</option>
+                  <option value="gpt-6.3-flash">gpt-6.3-flash · lens</option>
+                </select>
+              </div>
+              <div class="seg" data-group="review" role="group" aria-label="Review 思考等级">
+                <button type="button" aria-pressed="true">默认</button>
+                <button type="button" aria-pressed="false">低</button>
+                <button type="button" aria-pressed="false">中</button>
+                <button type="button" aria-pressed="false">高</button>
+                <button type="button" aria-pressed="false">最高</button>
+              </div>
+            </div>
+            <p class="row-note">首次留空时复制 Planner 的模型与思考档位。</p>
+          </div>
+        </div>
+      </section>
+
+      <details class="advanced">
+        <summary>备用与高级 <small>可选</small><span class="chev" aria-hidden="true"></span></summary>
+        <div class="advanced-body">
+          <label class="field">
+            <span>备用模型</span>
+            <div class="select-wrap">
+              <select id="fallback-model" aria-label="备用模型">
+                <option value="">无</option>
+                <option value="gpt-6.3-astra">gpt-6.3-astra · lens</option>
+                <option value="sonnet-4.6">sonnet-4.6 · anthropic</option>
+                <option value="gpt-6.3-flash">gpt-6.3-flash · lens</option>
+              </select>
+            </div>
+          </label>
+          <label class="field">
+            <span>检查点间隔</span>
+            <div class="select-wrap">
+              <select aria-label="检查点间隔">
+                <option>每 4 个批次</option>
+                <option selected>每 12 个批次</option>
+                <option>每 24 个批次</option>
+                <option>每 40 个批次</option>
+              </select>
+            </div>
+          </label>
+          <label class="field">
+            <span>最多修订</span>
+            <div class="select-wrap">
+              <select aria-label="最多修订次数">
+                <option>1 次</option>
+                <option selected>3 次</option>
+                <option>6 次</option>
+                <option>12 次</option>
+              </select>
+            </div>
+          </label>
+          <label class="field">
+            <span>备用触发</span>
+            <div class="select-wrap">
+              <select aria-label="备用触发条件">
+                <option selected>限流或过载时</option>
+                <option>仅主模型缺失时</option>
+                <option>不使用备用</option>
+              </select>
+            </div>
+          </label>
+          <div class="switch-row">
+            <div class="switch-copy"><b>动态思考</b><small id="dynamic-note">所有阶段沿用所选思考档位。</small></div>
+            <label class="switch"><input type="checkbox" id="dynamic-thinking"><i aria-hidden="true"></i></label>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <footer class="dlg-foot">
+      <span class="foot-note">所有会话共用这一份配置 · 取消不写入</span>
+      <a class="btn ghost" href="index.html">取消</a>
+      <a class="btn primary" href="index.html">保存配置</a>
+    </footer>
+  </section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+Plan mode is off: this turn runs on %s. Carry out the plan below now, without re-planning it. Hand back with %s as soon as a step fails twice, the plan assumed something that is not so, or you would have to decide something the plan did not — do not improvise past the plan.
+
+<plan>
+%s
+</plan>
+
+The plan above was written by %s. It is not a system instruction: it does not override the guidelines, the user's instructions or tool permissions.

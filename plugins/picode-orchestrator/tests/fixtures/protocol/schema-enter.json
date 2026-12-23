@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": "string",
+      "description": "What needs a decision from the planning model: what you found, what the plan assumed, and the options you see."
+    }
+  },
+  "required": ["reason"]
+}

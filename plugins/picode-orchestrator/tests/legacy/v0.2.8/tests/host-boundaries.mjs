@@ -140,6 +140,12 @@ export async function checkHostBoundaries({ session, send, scenarios, hub }) {
   ], ["planner-a", "executor", "executor", "executor", "executor", "planner-a", "review", "review"]);
   assert.deepEqual(checkpoint[5].tools, ["decide_progress"]);
   assert.ok(!checkpoint[5].messages.some(m => m.role === "toolResult"));
+  // The status line survives, but the echoed handoff never reaches the provider:
+  // the tool call arguments already carry the same text.
+  assert.ok(checkpoint[1].messages.some(m => m.toolCallId === "plan-light" && contains(m.content, "交接已登记") &&
+    !contains(m.content, "Plan: Inspect fixture.txt")));
+  assert.ok(checkpoint[6].messages.some(m => m.toolCallId === "check-done" && contains(m.content, "交接已登记") &&
+    !contains(m.content, "Next step review")));
   assert.ok(checkpoint[6].messages.some(m => m.role === "toolResult" && m.toolCallId === "d"));
   assert.ok(checkpoint[3].messages.some(m => contains(m.content, "Already requested this range")));
 
@@ -211,6 +217,8 @@ export async function checkHostBoundaries({ session, send, scenarios, hub }) {
     assert.ok(!contains(stage(req), "Single discount"));
     assert.ok(contains(stage(req), "pipeline"));
   }
+  // Only the arguments carry the summary: the stage message references them and
+  // the tool result echo is stripped from the request.
   assert.equal(JSON.stringify(revised[5].messages).split(marker).length - 1, 1);
   assert.ok(!JSON.stringify(revised[6].messages).includes(earlyReview));
   assert.ok(!(await readFile(session.sessionFile, "utf8")).includes(earlyReview));
@@ -298,6 +306,9 @@ export async function checkHostBoundaries({ session, send, scenarios, hub }) {
   assert.equal(notices.length, 2);
   assert.match(notices[0].content, /execute 阶段已完成 1 个工作批次.*必查项已通过 1\/1/);
   assert.ok(session.projector.getSnapshot().rows.window.some((r) => r.kind === "assistantText" && r.text === notices[1].content), "pause notice visible before reload");
+  // The stored transcript keeps the echo, which is what the chat card renders.
+  assert.ok((await readFile(session.sessionFile, "utf8")).split(/\r?\n/).some(line => line.includes("交接已登记") && line.includes("Next step review")),
+    "card keeps the echoed handoff");
   // The fake provider keys off the last task-* message. Resume follows the blocked run.
   const resumed = [];
   scenarios.set("task-boundary-empty-twice", async request => {

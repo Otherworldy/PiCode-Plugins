@@ -181,16 +181,16 @@
     },
     {
       "name": "picode-orchestrator",
-      "version": "0.2.5",
+      "version": "0.3.0",
       "displayName": "Orchestrator",
       "displayName_i18n": {
         "en-US": "Orchestrator",
         "zh-CN": "模型编排"
       },
-      "description": "Coordinate planner, executor, and review models in one session with stage-aware routing and handoff tracking.",
+      "description": "Coordinate planning and execution models in one session with two-phase handoffs.",
       "description_i18n": {
-        "en-US": "Coordinate planner, executor, and review models in one session with stage-aware routing and handoff tracking.",
-        "zh-CN": "在同一会话中按阶段路由规划、实施与验收模型，并跟踪跨阶段交接。"
+        "en-US": "Coordinate planning and execution models in one session with two-phase handoffs.",
+        "zh-CN": "在同一会话中协调规划与执行模型，以双阶段交接推进任务。"
       },
       "category": "productivity",
       "tags": [
@@ -207,8 +207,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-orchestrator-v0.2.5/picode-orchestrator-0.2.5.zip",
-        "sha256": "3d6e7d425017dfb2e0cc809b05f4a5840612f5a4b5facec9de1556b25084b9be"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-orchestrator-v0.3.0/picode-orchestrator-0.3.0.zip",
+        "sha256": "a50b92424b74d500bf93778d76a9fb25c59af7bd50d213d105f2af87dac5d2f1"
       }
     },
     {

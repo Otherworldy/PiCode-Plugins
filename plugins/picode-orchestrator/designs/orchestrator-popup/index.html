@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模型弹窗 · 重新设计</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-page="chat">
+<div class="app">
+  <aside class="rail" aria-label="会话导航">
+    <div class="brand"><span class="logo">π</span>PiCode</div>
+    <div class="rail-group">
+      <div class="rail-label">会话</div>
+      <a class="rail-item current" href="index.html"><i>◈</i><em>搜索页维护</em></a>
+      <a class="rail-item" href="index.html"><i>◇</i><em>结算页重构</em></a>
+      <a class="rail-item" href="index.html"><i>◇</i><em>插件市场联调</em></a>
+    </div>
+    <div class="rail-foot">
+      <a class="rail-item" href="config.html"><i>⚙</i><em>插件设置</em></a>
+    </div>
+  </aside>
+
+  <main class="stage">
+    <header class="topbar">
+      <h1>搜索页维护</h1>
+      <span class="meta">atlas-workspace</span>
+      <div class="links">
+        <a class="navlink active" href="index.html">聊天 / 弹窗</a>
+        <a class="navlink" href="config.html">配置弹窗</a>
+        <a class="navlink" href="states.html">弹窗状态</a>
+      </div>
+    </header>
+
+    <section class="thread" aria-label="对话">
+      <div class="thread-inner">
+        <div class="msg-user">给搜索结果添加空状态，并补一个测试。</div>
+        <div class="msg-agent">
+          <span class="avatar" aria-hidden="true">O</span>
+          <div class="bubble">
+            <p><b>Planner</b> 已勘察搜索页结构：结果列表由 <span class="mono">SearchResults</span> 渲染，当前没有空态分支。计划先补组件与测试，再交给 Executor。</p>
+            <p>已交接给 <b>Executor</b>，按计划实施并运行 <span class="mono">npm test</span>。</p>
+            <span class="tool-line"><i>✓</i>handoff_to_executor · 3 checks</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="dock">
+      <form class="composer" id="composer" onsubmit="return false">
+        <textarea id="prompt" aria-label="任务消息" rows="2">补一个空状态截图到 PR 描述里。</textarea>
+        <div class="popup-host">
+          <div class="model-popup" id="popup" role="dialog" aria-label="模型与插件">
+            <div class="think">
+              <div class="think-head">
+                <span class="think-title">思考等级</span>
+                <span class="think-current">
+                  <output id="thinking-value" for="thinking">最高</output>
+                  <button class="think-reset" id="thinking-reset" type="button" aria-label="恢复首选档位" title="恢复首选档位">↶</button>
+                </span>
+              </div>
+              <input class="range" id="thinking" type="range" min="0" max="4" step="1" value="4" aria-label="思考等级">
+              <div class="scale" aria-hidden="true"><span>默认</span><span>低</span><span>中</span><span>高</span><span class="on">最高</span></div>
+            </div>
+            <div class="divider"></div>
+            <div class="popup-head"><span>模型</span><span class="rule"></span><span class="badge">单模型</span></div>
+            <button class="row model-row" type="button" aria-pressed="false">
+              <span class="row-glyph" aria-hidden="true">◇</span>
+              <span class="row-main">
+                <span class="row-title"><span class="t">gpt-6.3-astra</span></span>
+                <span class="row-sub">lens · hub · 1M 上下文</span>
+              </span>
+              <span class="row-trail"><span class="chev big" aria-hidden="true"></span></span>
+            </button>
+            <div class="divider"></div>
+            <div class="popup-head"><span>插件</span><span class="rule"></span><span class="badge">1</span></div>
+            <div class="row plugin-row" id="orchestrator-row" data-on="true" aria-current="true">
+              <a class="plugin-open" href="config.html" aria-label="配置 Orchestrator 模式">
+                <span class="row-glyph plugin-glyph" aria-hidden="true">⇄</span>
+                <span class="row-main">
+                  <span class="row-title"><span class="t plugin-title">Orchestrator 模式</span><span class="tag on" id="orchestrator-tag">已启用</span></span>
+                  <span class="row-sub" id="orchestrator-sub">gpt-6.3-astra → sonnet-4.6 → gpt-6.3-astra</span>
+                </span>
+                <span class="chev big" aria-hidden="true"></span>
+              </a>
+              <label class="switch"><input type="checkbox" id="orchestrator-switch" checked aria-label="启用 Orchestrator 模式"><i aria-hidden="true"></i></label>
+            </div>
+            <div class="popup-foot">
+              <span class="keys"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Esc</kbd> 关闭</span></span>
+              <a class="link" href="states.html">弹窗状态 ›</a>
+            </div>
+          </div>
+
+          <div class="composer-tools">
+            <button class="icon-btn" type="button" aria-label="添加附件">＋</button>
+            <button class="trigger" id="model-trigger" type="button" aria-expanded="true" aria-controls="popup" aria-label="模型选择：Orchestrator">
+              <span class="glyph" aria-hidden="true">⇄</span><span class="name">Orchestrator</span><span class="chev" aria-hidden="true"></span>
+            </button>
+            <button class="send" type="button">发送 <span class="arrow" aria-hidden="true">↑</span></button>
+          </div>
+        </div>
+      </form>
+      <p class="dock-hint">点击模型名打开弹窗 · 开关启用插件 · 点击插件行打开配置</p>
+    </div>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

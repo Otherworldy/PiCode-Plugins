@@ -1,15 +1,15 @@
 {
   "name": "picode-orchestrator",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "displayName": "Orchestrator",
   "displayNameI18n": {
     "zh-CN": "模型编排",
     "en-US": "Orchestrator"
   },
-  "description": "在同一会话中协调规划、执行与验收模型。",
+  "description": "在同一会话中协调规划与执行模型。",
   "descriptionI18n": {
-    "zh-CN": "在同一会话中协调规划、执行与验收模型。",
-    "en-US": "Coordinate planning, execution, and review models in one session."
+    "zh-CN": "在同一会话中协调规划与执行模型。",
+    "en-US": "Coordinate planning and execution models in one session."
   },
   "author": "picode-orchestrator",
   "license": "MIT",
@@ -23,18 +23,18 @@
     "extensions/orchestrator.mjs"
   ],
   "toolLabels": {
-    "handoff_to_executor": {
-      "title": "Handoff to Executor",
+    "exit_plan_mode": {
+      "title": "Hand Off Plan",
       "titleI18n": {
-        "en-US": "Handoff to Executor",
-        "zh-CN": "交接给 Executor"
+        "en-US": "Hand Off Plan",
+        "zh-CN": "交接计划"
       }
     },
-    "handoff_to_planner": {
-      "title": "Handoff to Planner",
+    "enter_plan_mode": {
+      "title": "Hand Back to Planner",
       "titleI18n": {
-        "en-US": "Handoff to Planner",
-        "zh-CN": "回交给 Planner"
+        "en-US": "Hand Back to Planner",
+        "zh-CN": "交回 Planner"
       }
     }
   },
@@ -44,8 +44,10 @@
       {
         "id": "open-orchestrator-config",
         "kind": "ui",
-        "version": 1,
+        "version": 2,
+        "mode": "extend",
         "slot": "session.composer.modelPopup",
+        "placement": "afterModel",
         "scope": "workspace",
         "title": "Orchestrator 模式",
         "titleI18n": {
@@ -55,32 +57,39 @@
         "icon": "workflow",
         "targetSurfaceId": "orchestrator-config",
         "confirmActionId": "confirm-orchestrator",
+        "enableActionId": "enable-orchestrator",
         "configuredModel": {
           "providerId": "picode-orchestrator",
           "modelId": "orchestrator",
           "displayName": "Orchestrator"
         },
         "renderer": "native",
-        "view": {
-          "type": "text",
-          "text": "Orchestrator"
-        },
+        "runner": "runner/model-menu.mjs",
         "capabilities": [],
         "actions": [
           {
-            "id": "configure",
-            "title": "Configure",
+            "id": "enable-orchestrator",
+            "title": "启用 Orchestrator",
+            "titleI18n": {
+              "zh-CN": "启用 Orchestrator",
+              "en-US": "Enable Orchestrator"
+            },
             "access": "read",
             "requires": [],
             "gesture": true
           }
-        ]
+        ],
+        "view": {
+          "type": "column",
+          "children": []
+        }
       },
       {
         "id": "orchestrator-config",
         "kind": "ui",
-        "version": 1,
-        "slot": "app.dialog",
+        "version": 2,
+        "mode": "create",
+        "presentation": "dialog",
         "scope": "workspace",
         "surfaceId": "orchestrator-config",
         "title": "Orchestrator",
@@ -89,148 +98,202 @@
           "en-US": "Orchestrator"
         },
         "renderer": "native",
+        "initialStateActionId": "read-orchestrator-config",
         "runner": "runner/model-menu.mjs",
         "actions": [
           {
             "id": "read-orchestrator-config",
             "title": "读取模型选择",
+            "titleI18n": {
+              "zh-CN": "读取模型选择",
+              "en-US": "Read model selection"
+            },
             "access": "read",
             "requires": []
           },
           {
             "id": "confirm-orchestrator",
             "title": "启用 Orchestrator",
+            "titleI18n": {
+              "zh-CN": "启用 Orchestrator",
+              "en-US": "Enable Orchestrator"
+            },
             "access": "read",
             "requires": [],
             "gesture": true
           }
         ],
         "capabilities": [],
-        "initialStateActionId": "read-orchestrator-config",
         "view": {
           "type": "column",
-          "gap": "md",
+          "gap": "sm",
           "children": [
             {
               "type": "text",
+              "when": {
+                "$bind": "insufficientModels"
+              },
               "text": {
                 "$i18n": {
-                  "zh-CN": "此配置保存在当前用户目录，由本机所有会话共用。确认后保存；取消不写入；进行中的任务沿用启动时的配置。",
-                  "en-US": "Saved in your user directory and shared by every session on this host. Confirming writes it; cancelling does not. Runs in progress keep the configuration they started with."
+                  "zh-CN": "当前没有可用的模型，请先在 PiCode 中启用至少一个模型。",
+                  "en-US": "No models are available. Enable at least one model in PiCode first."
                 }
-              }
+              },
+              "size": "sm"
             },
             {
               "type": "text",
-              "when": { "$bind": "$state.hasIssue" },
-              "text": { "$bind": "$state.notice" }
+              "when": {
+                "$bind": "hasIssue"
+              },
+              "text": {
+                "$bind": "notice"
+              },
+              "size": "sm"
             },
             {
               "type": "form",
+              "submitAction": "confirm-orchestrator",
+              "submitTitle": {
+                "$i18n": {
+                  "zh-CN": "保存并启用",
+                  "en-US": "Save and enable"
+                }
+              },
+              "cancelTitle": {
+                "$i18n": {
+                  "zh-CN": "取消",
+                  "en-US": "Cancel"
+                }
+              },
               "fields": [
                 {
-                  "type": "select",
                   "id": "plannerIndex",
-                  "title": { "$i18n": { "zh-CN": "Planner · 规划", "en-US": "Planner · Plan" } },
-                  "placeholder": { "$i18n": { "zh-CN": "选择规划模型", "en-US": "Choose a planning model" } },
-                  "options": { "$bind": "$state.modelOptions" },
-                  "defaultValue": { "$bind": "$state.plannerIndex" }
+                  "type": "select",
+                  "title": {
+                    "$i18n": {
+                      "zh-CN": "Planner 模型",
+                      "en-US": "Planner model"
+                    }
+                  },
+                  "placeholder": {
+                    "$i18n": {
+                      "zh-CN": "选择模型",
+                      "en-US": "Choose model"
+                    }
+                  },
+                  "options": {
+                    "$bind": "modelOptions"
+                  },
+                  "defaultValue": {
+                    "$bind": "plannerIndex"
+                  },
+                  "required": true
                 },
                 {
-                  "type": "select",
                   "id": "plannerThought",
-                  "title": { "$i18n": { "zh-CN": "Planner 思考等级", "en-US": "Planner thought level" } },
-                  "placeholder": { "$i18n": { "zh-CN": "使用模型默认", "en-US": "Use model default" } },
+                  "type": "select",
+                  "title": {
+                    "$i18n": {
+                      "zh-CN": "Planner 思考等级",
+                      "en-US": "Planner thought level"
+                    }
+                  },
+                  "placeholder": {
+                    "$i18n": {
+                      "zh-CN": "选择思考等级",
+                      "en-US": "Choose thought level"
+                    }
+                  },
                   "optionsBy": "plannerIndex",
-                  "options": { "$bind": "$state.thoughtOptions" },
-                  "defaultValue": { "$bind": "$state.plannerThought" }
+                  "options": {
+                    "$bind": "thoughtOptions"
+                  },
+                  "defaultValue": {
+                    "$bind": "plannerThought"
+                  }
                 },
                 {
-                  "type": "select",
                   "id": "executorIndex",
-                  "title": { "$i18n": { "zh-CN": "Executor · 实施", "en-US": "Executor · Implement" } },
-                  "placeholder": { "$i18n": { "zh-CN": "选择实施模型", "en-US": "Choose an implementation model" } },
-                  "options": { "$bind": "$state.modelOptions" },
-                  "defaultValue": { "$bind": "$state.executorIndex" }
+                  "type": "select",
+                  "title": {
+                    "$i18n": {
+                      "zh-CN": "Executor 模型",
+                      "en-US": "Executor model"
+                    }
+                  },
+                  "placeholder": {
+                    "$i18n": {
+                      "zh-CN": "选择模型",
+                      "en-US": "Choose model"
+                    }
+                  },
+                  "options": {
+                    "$bind": "modelOptions"
+                  },
+                  "defaultValue": {
+                    "$bind": "executorIndex"
+                  },
+                  "required": true
                 },
                 {
-                  "type": "select",
                   "id": "executorThought",
-                  "title": { "$i18n": { "zh-CN": "Executor 思考等级", "en-US": "Executor thought level" } },
-                  "placeholder": { "$i18n": { "zh-CN": "使用模型默认", "en-US": "Use model default" } },
+                  "type": "select",
+                  "title": {
+                    "$i18n": {
+                      "zh-CN": "Executor 思考等级",
+                      "en-US": "Executor thought level"
+                    }
+                  },
+                  "placeholder": {
+                    "$i18n": {
+                      "zh-CN": "选择思考等级",
+                      "en-US": "Choose thought level"
+                    }
+                  },
                   "optionsBy": "executorIndex",
-                  "options": { "$bind": "$state.thoughtOptions" },
-                  "defaultValue": { "$bind": "$state.executorThought" }
-                },
-                {
-                  "type": "select",
-                  "id": "reviewIndex",
-                  "title": { "$i18n": { "zh-CN": "Review · 验收", "en-US": "Review · Verify" } },
-                  "placeholder": { "$i18n": { "zh-CN": "继承 Planner", "en-US": "Inherit Planner" } },
-                  "options": { "$bind": "$state.modelOptions" },
-                  "defaultValue": { "$bind": "$state.reviewIndex" }
-                },
-                {
-                  "type": "select",
-                  "id": "reviewThought",
-                  "title": { "$i18n": { "zh-CN": "Review 思考等级", "en-US": "Review thought level" } },
-                  "placeholder": { "$i18n": { "zh-CN": "使用模型默认", "en-US": "Use model default" } },
-                  "optionsBy": "reviewIndex",
-                  "options": { "$bind": "$state.thoughtOptions" },
-                  "defaultValue": { "$bind": "$state.reviewThought" }
-                },
-                {
-                  "type": "select",
-                  "id": "fallbackIndex",
-                  "title": { "$i18n": { "zh-CN": "备用模型", "en-US": "Fallback model" } },
-                  "options": { "$bind": "$state.fallbackOptions" },
-                  "defaultValue": { "$bind": "$state.fallbackIndex" }
-                },
-                {
-                  "type": "select",
-                  "id": "fallbackThought",
-                  "title": { "$i18n": { "zh-CN": "备用模型思考等级", "en-US": "Fallback thought level" } },
-                  "placeholder": { "$i18n": { "zh-CN": "使用模型默认", "en-US": "Use model default" } },
-                  "optionsBy": "fallbackIndex",
-                  "options": { "$bind": "$state.thoughtOptions" },
-                  "defaultValue": { "$bind": "$state.fallbackThought" }
-                },
-                {
-                  "type": "select",
-                  "id": "checkpointInterval",
-                  "title": { "$i18n": { "zh-CN": "检查点间隔", "en-US": "Checkpoint interval" } },
-                  "options": { "$bind": "$state.checkpointIntervalOptions" },
-                  "defaultValue": { "$bind": "$state.checkpointInterval" }
-                },
-                {
-                  "type": "select",
-                  "id": "maxRevisions",
-                  "title": { "$i18n": { "zh-CN": "最多修订次数", "en-US": "Maximum revisions" } },
-                  "options": { "$bind": "$state.maxRevisionsOptions" },
-                  "defaultValue": { "$bind": "$state.maxRevisions" }
-                },
-                {
-                  "type": "select",
-                  "id": "alwaysOrchestrate",
-                  "title": { "$i18n": { "zh-CN": "模型和思考等级相同时", "en-US": "When all models and thought levels match" } },
-                  "options": { "$bind": "$state.alwaysOrchestrateOptions" },
-                  "defaultValue": { "$bind": "$state.alwaysOrchestrate" }
-                },
-                {
-                  "type": "select",
-                  "id": "dynamicThinking",
-                  "title": { "$i18n": { "zh-CN": "动态思考", "en-US": "Dynamic thinking" } },
-                  "options": { "$bind": "$state.dynamicThinkingOptions" },
-                  "defaultValue": { "$bind": "$state.dynamicThinking" }
+                  "options": {
+                    "$bind": "thoughtOptions"
+                  },
+                  "defaultValue": {
+                    "$bind": "executorThought"
+                  }
                 }
               ],
-              "submitAction": "confirm-orchestrator",
-              "submitTitle": { "$i18n": { "zh-CN": "保存并在此会话启用", "en-US": "Save and enable for this session" } },
-              "cancelTitle": { "$i18n": { "zh-CN": "取消", "en-US": "Cancel" } }
+              "layout": {
+                "type": "column",
+                "gap": "sm",
+                "children": [
+                  {
+                    "type": "grid",
+                    "columns": 2,
+                    "gap": "sm",
+                    "children": [
+                      {
+                        "type": "field",
+                        "id": "plannerIndex"
+                      },
+                      {
+                        "type": "field",
+                        "id": "plannerThought"
+                      },
+                      {
+                        "type": "field",
+                        "id": "executorIndex"
+                      },
+                      {
+                        "type": "field",
+                        "id": "executorThought"
+                      }
+                    ]
+                  }
+                ]
+              }
             }
           ]
         }
       }
     ]
-  }
+  },
+  "private": true
 }

@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "plan": {
+      "type": "string",
+      "description": "The complete plan the execution model will carry out: ordered steps, the files and symbols each one touches, the exact changes, how to verify, and the pitfalls you found. It is the hand-off; nothing you know that is not in it or in the conversation survives."
+    }
+  },
+  "required": ["plan"]
+}

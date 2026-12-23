@@ -1,12 +1,22 @@
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { ORCHESTRATOR_MODEL, ORCHESTRATOR_PROVIDER, booleanSettings, isThoughtLevel, numericSettings, parseConfiguration, sameModel } from "../src/config.mjs";
+import { CONFIGURATION_VERSION, ORCHESTRATOR_MODEL, ORCHESTRATOR_PROVIDER, isThoughtLevel, parseConfiguration, sameModel } from "../src/config.mjs";
 import { readConfiguration, writeConfiguration } from "../src/store.mjs";
 
 const orchestrator = { providerId: ORCHESTRATOR_PROVIDER, modelId: ORCHESTRATOR_MODEL };
-const roles = ["planner", "executor", "review", "fallback"];
-const roleNames = { planner: "Planner", executor: "Executor", review: "Review", fallback: "备用模型" };
+const roles = ["planner", "executor"];
+const roleNames = { planner: "Planner", executor: "Executor" };
 const defaultThought = "default";
+const thoughtLabels = {
+  [defaultThought]: "默认 · Default",
+  off: "关闭 · Off",
+  minimal: "最低 · Minimal",
+  low: "低 · Low",
+  medium: "中 · Medium",
+  high: "高 · High",
+  xhigh: "极高 · Extra high",
+  max: "最高 · Max",
+};
 
 function modelChoices(frozenModels) {
   const choices = new Map();
@@ -19,36 +29,38 @@ function modelChoices(frozenModels) {
   return choices;
 }
 
+function findChoice(choices, selection) {
+  for (const [index, choice] of choices) {
+    if (sameModel(choice.model, selection)) return { index, ...choice };
+  }
+  return undefined;
+}
+
+function selectionSummary(selection) {
+  return `${selection.providerId}/${selection.modelId}` +
+    (selection.reasoningLevel ? ` (${selection.reasoningLevel})` : "");
+}
+
+function configurationSummary(configuration) {
+  if (!configuration) return "";
+  return [
+    `Planner ${selectionSummary(configuration.planner)}`,
+    `Executor ${selectionSummary(configuration.executor)}`,
+  ].join(" → ");
+}
+
 function readForm(choices, saved, selected) {
   const modelOptions = [];
   const thoughtOptions = {};
   for (const [value, { model, levels }] of choices) {
-    modelOptions.push({ value, label: `${model.label} · ${model.providerId}` });
+    const label = typeof model.label === "string" && model.label.trim() ? model.label.trim() : model.modelId;
+    modelOptions.push({ value, label: `${label} · ${model.providerId}`, providerId: model.providerId, modelId: model.modelId });
     thoughtOptions[value] = levels.size ? [
-      { value: defaultThought, label: "默认 · Default" },
-      ...[...levels].map((level) => ({ value: level, label: level })),
+      { value: defaultThought, label: thoughtLabels[defaultThought] },
+      ...[...levels].map((level) => ({ value: level, label: thoughtLabels[level] ?? level })),
     ] : [];
   }
-  const defaults = {
-    fallbackIndex: "none",
-    fallbackOptions: [{ value: "none", label: "无 · None" }, ...modelOptions],
-    alwaysOrchestrateOptions: [
-      { value: "false", label: "单模型直接执行并自验 · Single model with self-check" },
-      { value: "true", label: "始终分阶段 · Always separate stages" },
-    ],
-    dynamicThinkingOptions: [
-      { value: "false", label: "保持角色思考等级 · Keep role thought levels" },
-      { value: "true", label: "仅在检查点和汇报时降低思考等级 · Lighter thinking for checkpoints and reports only" },
-    ],
-  };
-  for (const key of booleanSettings) defaults[key] = String(saved?.[key] ?? false);
-  for (const [key, { min, max, defaultValue }] of Object.entries(numericSettings)) {
-    defaults[key] = String(saved?.[key] ?? defaultValue);
-    defaults[key + "Options"] = Array.from({ length: max - min + 1 }, (_, i) => {
-      const value = String(min + i);
-      return { value, label: value };
-    });
-  }
+  const defaults = {};
 
   const issues = [];
   const current = selected && selected.providerId !== ORCHESTRATOR_PROVIDER && selected.providerId && selected.modelId
@@ -58,16 +70,10 @@ function readForm(choices, saved, selected) {
     const configured = saved?.[role];
     const selection = configured ?? (role === "planner" ? current : undefined);
     if (!selection) continue;
-    let found;
-    for (const [index, { model, levels }] of choices) {
-      if (!sameModel(model, selection)) continue;
-      found = { index, levels };
-      break;
-    }
+    const found = findChoice(choices, selection);
     if (!found) {
       if (configured) {
         issues.push({ role, providerId: selection.providerId, modelId: selection.modelId, reason: "missing" });
-        if (role === "fallback") defaults.fallbackIndex = undefined;
       }
       continue;
     }
@@ -93,6 +99,8 @@ function readForm(choices, saved, selected) {
     hasIssue: issues.length > 0,
     notice: issues.length ? `以下配置模型当前不可用：${notice}。原配置在保存前保持不变，请重新选择。` : "",
     issues,
+    summary: configurationSummary(saved),
+    hasSummary: Boolean(saved),
     ...defaults,
   };
 }
@@ -101,8 +109,6 @@ function readRole(choices, params, role) {
   const index = params?.[`${role}Index`];
   const requestedThought = params?.[`${role}Thought`];
   const thought = requestedThought === defaultThought ? undefined : requestedThought;
-  if (role === "review" && index === undefined && requestedThought === undefined) return undefined;
-  if (role === "fallback" && (index === undefined || index === "none") && requestedThought === undefined) return undefined;
   const choice = choices.get(index);
   if (!choice || (requestedThought === defaultThought && choice.levels.size === 0) ||
       (thought !== undefined && !choice.levels.has(thought))) {
@@ -112,28 +118,12 @@ function readRole(choices, params, role) {
   return { providerId, modelId, ...(thought !== undefined ? { reasoningLevel: thought } : {}) };
 }
 
-function readSettings(params) {
-  const settings = {};
-  for (const key of Object.keys(numericSettings)) {
-    const value = params?.[key];
-    if (value === undefined) continue;
-    if (typeof value !== "string" || !/^[1-9][0-9]?$/.test(value)) throw Error("无效的数值选项。");
-    settings[key] = Number(value);
-  }
-  for (const key of booleanSettings) {
-    const value = params?.[key];
-    if (value !== undefined && value !== "true" && value !== "false") throw Error("无效的编排选项。");
-    settings[key] = value === "true";
-  }
-  return settings;
-}
-
 // A saved role whose model or level disappeared must be chosen again. A
 // different model or an explicit level resolves the issue; inherited defaults
 // do not silently rewrite the shared configuration.
 function requireReselection(choices, saved, params) {
   if (!saved) return;
-  for (const role of ["planner", "executor", "review"]) {
+  for (const role of roles) {
     const selection = saved[role];
     if (!selection) continue;
     const choice = choices.get(params?.[`${role}Index`]);
@@ -147,19 +137,6 @@ function requireReselection(choices, saved, params) {
       throw Error(`${roleNames[role]} 模型 ${selection.providerId}/${selection.modelId} 不支持原思考等级 ${selection.reasoningLevel}，请重新选择思考等级。`);
     }
   }
-  const fallback = saved.fallback;
-  if (!fallback) return;
-  const index = params?.fallbackIndex;
-  if (index === undefined || index === "none") return;
-  const choice = choices.get(index);
-  if (!choice) {
-    throw Error(`备用模型原模型 ${fallback.providerId}/${fallback.modelId} 已不可用，请重新选择。`);
-  }
-  const requested = params?.fallbackThought;
-  if (sameModel(choice.model, fallback) && fallback.reasoningLevel && !choice.levels.has(fallback.reasoningLevel) &&
-      (requested === undefined || requested === defaultThought)) {
-    throw Error(`备用模型 ${fallback.providerId}/${fallback.modelId} 不支持原思考等级 ${fallback.reasoningLevel}，请重新选择思考等级。`);
-  }
 }
 
 // The form sends every default, but callers may omit an unchanged thought
@@ -171,7 +148,6 @@ function withSavedLevels(choices, saved, params) {
     const selection = saved[role];
     if (!selection || next[`${role}Thought`] !== undefined) continue;
     const index = next[`${role}Index`];
-    if (index === undefined || index === "none") continue;
     const choice = choices.get(index);
     if (!choice || !sameModel(choice.model, selection) || !selection.reasoningLevel) continue;
     next[`${role}Thought`] = selection.reasoningLevel;
@@ -182,16 +158,44 @@ function withSavedLevels(choices, saved, params) {
 function buildConfiguration(choices, saved, params) {
   requireReselection(choices, saved, params);
   const merged = withSavedLevels(choices, saved, params);
-  const planner = readRole(choices, merged, "planner");
-  const executor = readRole(choices, merged, "executor");
-  const review = readRole(choices, merged, "review");
-  const fallback = readRole(choices, merged, "fallback");
-  if (!review && saved) throw Error("请选择可用的验收模型。");
   const configuration = parseConfiguration({
-    version: 1, planner, executor, review: review ?? planner, fallback, ...readSettings(merged),
+    version: CONFIGURATION_VERSION,
+    planner: readRole(choices, merged, "planner"),
+    executor: readRole(choices, merged, "executor"),
   });
   if (!configuration) throw Error("Orchestrator 模型配置无效。");
   return configuration;
+}
+
+function configurationIssues(choices, configuration) {
+  const issues = [];
+  for (const role of roles) {
+    const selection = configuration[role];
+    if (!selection) continue;
+    const found = findChoice(choices, selection);
+    if (!found) {
+      issues.push(`${roleNames[role]} ${selection.providerId}/${selection.modelId} 不在当前可用目录中`);
+      continue;
+    }
+    if (selection.reasoningLevel !== undefined && !found.levels.has(selection.reasoningLevel)) {
+      issues.push(`${roleNames[role]} ${selection.providerId}/${selection.modelId} 不支持思考等级 ${selection.reasoningLevel}`);
+    }
+  }
+  return issues;
+}
+
+function serializeConfiguration(configuration) {
+  const serialized = JSON.stringify(configuration);
+  if (serialized.length > 4096) throw Error("配置超出宿主 4096 字符限制，请缩短模型标识。");
+  return serialized;
+}
+
+function enableConfiguration(choices) {
+  const configuration = readConfiguration();
+  if (!configuration) throw Error("尚未配置 Orchestrator，请先在模型弹窗中配置并保存。");
+  const issues = configurationIssues(choices, configuration);
+  if (issues.length) throw Error(`Orchestrator 配置不可用：${issues.join("；")}。请重新配置后再启用。`);
+  return { kind: "selectModel", ...orchestrator, configuration: serializeConfiguration(configuration) };
 }
 
 export function runModelMenuAction(action, input) {
@@ -200,13 +204,15 @@ export function runModelMenuAction(action, input) {
   if (action === "read-orchestrator-config") {
     return readForm(choices, readConfiguration(), selected);
   }
+  if (action === "enable-orchestrator") {
+    return enableConfiguration(choices);
+  }
   if (action !== "confirm-orchestrator") throw Error("未知的 Orchestrator 操作。");
 
   const configuration = buildConfiguration(choices, readConfiguration(), input?.params);
-  const serialized = JSON.stringify(configuration);
-  if (serialized.length > 4096) throw Error("配置超出宿主 4096 字符限制，请缩短模型标识或移除备用模型。");
+  const serialized = serializeConfiguration(configuration);
   writeConfiguration(configuration);
-  return { kind: "selectModel", ...orchestrator, configuration: serialized };
+  return { kind: "selectModel", ...orchestrator, configuration: serialized, saved: true };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
