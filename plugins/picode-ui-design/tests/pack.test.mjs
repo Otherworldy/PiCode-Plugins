@@ -8,7 +8,7 @@ import { bundleUiDesignPrototype } from "../src/ui-design-bundle.mjs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PACK = join(ROOT, "scripts", "pack.py");
@@ -155,6 +155,36 @@ describe("picode-ui-design UI CSP & packaging", () => {
         `ZIP must not include ${forbidden}`,
       );
     }
+  });
+
+  it("imports the built-in UI design prompt from the packaged src directory", {
+    skip: !hasPython() && "python is unavailable",
+  }, async () => {
+    const { out, zip, sha256 } = packInto("prompts");
+    const catalogue = JSON.parse(readFileSync(join(out, "marketplace.json"), "utf8"));
+    const plugin = catalogue.plugins.find(({ name }) => name === "picode-ui-design");
+    assert.equal(plugin.version, version);
+    assert.equal(plugin.source.sha256, sha256);
+    assert.equal(new URL(plugin.source.url).pathname, `/picode-ui-design-${version}.zip`);
+    execFileSync("python", [
+      "-c",
+      [
+        "import sys, zipfile",
+        "with zipfile.ZipFile(sys.argv[1]) as archive:",
+        "    archive.extractall(sys.argv[2])",
+      ].join("\n"),
+      zip,
+      out,
+    ]);
+
+    const packaged = await import(pathToFileURL(join(out, "src", "prompts", "index.mjs")).href);
+    const local = await import("../src/prompts/index.mjs");
+    assert.equal(typeof packaged.UI_DESIGN_SYSTEM_PROMPT, "string");
+    const manifest = JSON.parse(readFileSync(join(out, ".picode-plugin/plugin.json"), "utf8"));
+    assert.equal(manifest.version, version);
+    const marker = `[${manifest.name}@${manifest.version} design-guidance]`;
+    assert.equal(packaged.UI_DESIGN_SYSTEM_PROMPT.split("\n", 1)[0], marker);
+    assert.equal(packaged.UI_DESIGN_SYSTEM_PROMPT, local.UI_DESIGN_SYSTEM_PROMPT);
   });
 
   it("renders inside strict-CSP nested iframes with offline preview, annotations, plannotator-frame-gone recovery, and approval", async (t) => {

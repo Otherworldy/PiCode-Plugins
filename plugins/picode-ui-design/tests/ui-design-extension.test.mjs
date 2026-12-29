@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { UI_DESIGN_NUDGE, UI_DESIGN_SYSTEM_PROMPT, UI_DESIGN_TURN_ORDER } from "../src/prompts/index.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGIN_GUI_SYMBOL = Symbol.for("picode.plugin.gui");
@@ -55,6 +56,7 @@ function createMockHarness({
   branchEntries = [],
   initialActiveTools = ["read", "bash", "edit", "write"],
   exposeToolLoadoutApi = true,
+  sendMessage,
 }) {
   const tools = new Map();
   const events = new Map();
@@ -121,6 +123,7 @@ function createMockHarness({
 
   const pi = {
     [PLUGIN_GUI_SYMBOL]: gui,
+    sendMessage,
     registerTool(def) {
       tools.set(def.name, def);
       if (def.defaultActive !== false) activeTools.add(def.name);
@@ -206,7 +209,7 @@ describe("picode-ui-design extension lifecycle", () => {
   it("injects system prompt section + hidden turn order only while active, and clears on exit", async () => {
     const cwd = makeWorkspace();
     const h = createMockHarness({ cwd });
-    const sections = {};
+    const sections = { other: "Preserve host guidance" };
 
     const inactiveStart = await h.emit("before_agent_start", {
       messageType: "user",
@@ -225,8 +228,17 @@ describe("picode-ui-design extension lifecycle", () => {
         sections.picode_ui_design.includes("ui_design_submit"),
     );
     assert.equal(activeStart?.message?.customType, UI_DESIGN_ENTRY_TYPE);
+    assert.equal(sections.picode_ui_design, UI_DESIGN_SYSTEM_PROMPT);
+    assert.equal(activeStart?.message?.content, UI_DESIGN_TURN_ORDER);
     assert.equal(activeStart?.message?.display, false);
     assert.equal(h.latestState.get("ui-design-review")?.modeActive, true);
+
+    const continuation = await h.emit("before_agent_start", {
+      messageType: "custom",
+      systemPromptOptions: { sections },
+    });
+    assert.equal(continuation, undefined);
+    assert.deepEqual(sections, { other: "Preserve host guidance", picode_ui_design: UI_DESIGN_SYSTEM_PROMPT });
 
     h.setHostMode(null);
     const afterExitStart = await h.emit("before_agent_start", {
@@ -234,6 +246,7 @@ describe("picode-ui-design extension lifecycle", () => {
       systemPromptOptions: { sections },
     });
     assert.equal(sections.picode_ui_design, undefined);
+    assert.deepEqual(sections, { other: "Preserve host guidance" });
     assert.equal(afterExitStart, undefined);
     assert.equal(h.latestState.get("ui-design-review")?.modeActive, false);
   });
@@ -260,6 +273,38 @@ describe("picode-ui-design extension lifecycle", () => {
     assert.equal(await h.emit("context", { messages }), undefined);
   });
 
+  it("queues one native hidden follow-up for a completed assistant response without submission", async () => {
+    const deliveries = [];
+    const h = createMockHarness({
+      cwd: makeWorkspace(),
+      initialActiveMode: { pluginId: "picode-ui-design@local", modeId: "ui-design" },
+      sendMessage: (message, options) => deliveries.push({ message, options }),
+    });
+    const finish = (stopReason, content = []) => h.emit("message_end", {
+      message: { role: "assistant", stopReason, content },
+    });
+    await h.emit("before_agent_start", { messageType: "user" });
+    await h.emit("message_end", { message: { role: "user" } });
+    for (const reason of ["error", "aborted", "length", "toolUse"]) await finish(reason);
+    await finish("stop", [{ type: "toolCall", name: "write" }]);
+    assert.deepEqual(deliveries, []);
+
+    await finish("stop", [{ type: "text", text: "Here is a sketch" }]);
+    assert.equal(await h.emit("turn_end", { outcome: "completed", entries: [] }), undefined);
+    await finish("stop");
+    assert.deepEqual(deliveries, [{
+      message: { customType: UI_DESIGN_ENTRY_TYPE, display: false, content: UI_DESIGN_NUDGE },
+      options: { deliverAs: "followUp" },
+    }]);
+    await h.emit("before_agent_start", { messageType: "user" });
+    await h.emit("tool_result", { toolName: "ui_design_submit", isError: false });
+    await finish("stop");
+    h.setHostMode(null);
+    await h.emit("before_agent_start", { messageType: "user" });
+    await finish("stop");
+    assert.equal(deliveries.length, 1);
+  });
+
   it("auto-continues at most NUDGE_LIMIT=1 time when HTML or submit is missing, and stops after limit", async () => {
     const cwd = makeWorkspace();
     const h = createMockHarness({
@@ -284,6 +329,7 @@ describe("picode-ui-design extension lifecycle", () => {
     assert.equal(firstTurnEnd?.entries?.length, 1);
     assert.equal(firstTurnEnd?.entries?.[0]?.customType, UI_DESIGN_ENTRY_TYPE);
     assert.equal(firstTurnEnd?.entries?.[0]?.display, false);
+    assert.equal(firstTurnEnd.entries[0].content, UI_DESIGN_NUDGE);
 
     // 2. Second turn_end on same user message hits NUDGE_LIMIT=1 -> does not nudge again
     const secondTurnEnd = await h.emit("turn_end", {
@@ -515,6 +561,16 @@ describe("picode-ui-design extension lifecycle", () => {
     assert.equal(h.sentMessages.length, 1);
     assert.match(h.sentMessages[0], /Move CTA button to header/);
     assert.doesNotMatch(h.sentMessages[0], /Stay in UI Design Mode|ui_design_submit/);
+
+    // Feedback starts a normal user turn. The guidance belongs in the mode, not the feedback text.
+    const options = {};
+    const revisionStart = await h.emit("before_agent_start", {
+      messageType: "user",
+      systemPromptOptions: options,
+    });
+    assert.equal(options.sections.picode_ui_design, UI_DESIGN_SYSTEM_PROMPT);
+    assert.equal(revisionStart.message.content, UI_DESIGN_TURN_ORDER);
+    assert.equal(h.sentMessages.length, 1);
 
     // Submit v2
     writeFileSync(

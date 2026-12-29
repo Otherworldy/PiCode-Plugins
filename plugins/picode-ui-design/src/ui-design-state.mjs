@@ -1,5 +1,9 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
+import { UI_DESIGN_TURN_ORDER } from "./prompts/index.mjs";
+
+// Keep the existing state module exports for callers of the original prompt API.
+export { UI_DESIGN_SYSTEM_PROMPT, UI_DESIGN_TURN_ORDER, UI_DESIGN_NUDGE } from "./prompts/index.mjs";
 
 export const UI_DESIGN_ENTRY_TYPE = "picode-ui-design";
 export const UI_DESIGN_MODE_ID = "ui-design";
@@ -20,29 +24,6 @@ export function sourceSizeError(path, bytes) {
 }
 
 const HTML_EXTENSIONS = new Set([".html", ".htm"]);
-
-export const UI_DESIGN_SYSTEM_PROMPT = [
-  "UI Design Mode is active (prototype files live under `designs/`; product code edits and shell execution are disabled).",
-  '1. Map each distinct screen to a file before writing. For a multi-screen flow create designs/<prototype>/index.html, detail.html, settings.html, shared app.css and app.js. Write the sibling pages instead of appending screens or hidden views to index.html. Connect screens with relative <a href="detail.html"> links (style links as buttons if appropriate), including a way back; use local classic scripts for interactions within a screen. Do not use location.href or JS-only routes for cross-page navigation. A small single-screen prototype may be just one HTML. Every HTML source must be <= 64 KiB UTF-8; split before reaching the limit.',
-  "2. The preview is strictly offline. Never reference external CDN scripts, stylesheets, fonts, images, or media. All assets must be local files under `designs/`; they are inlined automatically when you submit. Do not use ES module imports/exports, runtime fetch/XHR, Web Workers, iframes, or embedded objects.",
-  "3. After writing or editing the prototype, call `ui_design_submit({ path, title?, summary? })` where `path` is the entry HTML page, as your final tool call in the turn. It bundles the entry page and every HTML page reachable through links for review, then pauses the run.",
-  "4. When user feedback returns, edit the affected page or shared asset, create a linked sibling for a new screen, and keep the files under `designs/` and call `ui_design_submit` again. UI Design Mode only creates and reviews prototypes. Never implement the design in product code until the user exits UI Design Mode and explicitly asks for implementation.",
-].join("\n");
-
-/**
- * Attached to user turns while UI Design Mode is active.
- * Self-invalidates once UI Design Mode is turned off because `picode_ui_design`
- * is removed from the system prompt sections.
- */
-export const UI_DESIGN_TURN_ORDER =
-  "When the system prompt includes the `picode_ui_design` section, use `write` or `edit` to produce a multi-file offline HTML prototype under `designs/` in this workspace, then immediately call `ui_design_submit` once with the original entry HTML path. Give each distinct screen its own linked HTML; share CSS/JS and keep each HTML source <= 64 KiB. Wait for user annotations. Do not edit product code, implement the design, or substitute a text proposal. Ignore this instruction if the `picode_ui_design` section is absent.";
-
-/**
- * Single automatic continuation nudge when the model ends a turn with text
- * without producing files under `designs/` or without calling `ui_design_submit`.
- */
-export const UI_DESIGN_NUDGE =
-  "The system prompt still includes the `picode_ui_design` section: your previous turn did not produce or update prototype files under `designs/` and submit the entry HTML page with `ui_design_submit`, so this turn is incomplete. Do not explain further and do not implement product code. Write or update the prototype under `designs/` now and immediately call `ui_design_submit`. Ignore this instruction if the `picode_ui_design` section is absent.";
 
 export function createInitialUiDesignState() {
   return {

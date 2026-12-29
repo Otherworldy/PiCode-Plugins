@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { getPluginGui } from "@picode/plugin-sdk";
 import { Type } from "@sinclair/typebox";
+import { UI_DESIGN_NUDGE, UI_DESIGN_SYSTEM_PROMPT } from "../src/prompts/index.mjs";
 import {
   UI_DESIGN_ENTRY_TYPE,
   UI_DESIGN_MAX_SOURCE_BYTES,
@@ -10,9 +11,7 @@ import {
   sourceSizeError,
   pageDirectoryChunk,
   UI_DESIGN_MODE_ID,
-  UI_DESIGN_NUDGE,
   UI_DESIGN_REVIEW_SURFACE_ID,
-  UI_DESIGN_SYSTEM_PROMPT,
   approveUiDesign,
   buildUiDesignChangesMessage,
   buildUiDesignReviewState,
@@ -405,37 +404,32 @@ export function createUiDesignExtension() {
       };
     });
 
-    pi.on?.("turn_end", (event: any) => {
-      const active = isModeActive();
-      const toolResults = Array.isArray(event?.toolResults) ? event.toolResults : [];
-      if (
-        !uiDesignShouldContinue({
-          enabled: active,
-          prototypeWritten,
-          reviewOpened,
-          nudges,
-          outcome: event?.outcome,
-          hasToolCall: messageHasToolCall(event?.message),
-          toolResultCount: toolResults.length,
-        })
-      ) {
-        return;
-      }
+    const takeNudge = (message: unknown, outcome: string, toolResultCount: number) => {
+      if (!uiDesignShouldContinue({
+        enabled: isModeActive(), prototypeWritten, reviewOpened, nudges, outcome,
+        hasToolCall: messageHasToolCall(message), toolResultCount,
+      })) return;
       nudges += 1;
-      const entries = Array.isArray(event?.entries) ? event.entries : [];
-      return {
-        continue: true,
-        entries: [
-          ...entries,
-          {
-            type: "custom_message" as const,
-            customType: UI_DESIGN_ENTRY_TYPE,
-            display: false,
-            content: UI_DESIGN_NUDGE,
-          },
-        ],
-      };
-    });
+      return { customType: UI_DESIGN_ENTRY_TYPE, display: false, content: UI_DESIGN_NUDGE };
+    };
+
+    // Native hosts accept only metadata at turn_end. Queue a follow-up while the
+    // assistant message is still in this turn, so the mode's system section applies.
+    if (typeof pi.sendMessage === "function") {
+      pi.on?.("message_end", ({ message }: { message: { role: string; stopReason?: string } }) => {
+        if (message.role !== "assistant" || message.stopReason !== "stop") return;
+        const nudge = takeNudge(message, "completed", 0);
+        if (nudge) pi.sendMessage(nudge, { deliverAs: "followUp" });
+      });
+    } else {
+      // Compatibility for hosts that deliver custom messages via boundary drafts.
+      pi.on?.("turn_end", (event: any) => {
+        const nudge = takeNudge(event.message, event.outcome, event.toolResults?.length ?? 0);
+        if (!nudge) return;
+        const entries = Array.isArray(event?.entries) ? event.entries : [];
+        return { continue: true, entries: [...entries, { type: "custom_message", ...nudge }] };
+      });
+    }
 
     pi.on?.("tool_call", async (event: any, ctx: any) => {
       // 同轮中 ui_design_submit 执行后拦截后续工具调用并返回 terminate: true，确保整个 batch 立即终止循环
@@ -471,7 +465,7 @@ export function createUiDesignExtension() {
       defaultActive: false,
       executionMode: "sequential",
       description:
-        "Submit a multi-file prototype under workspace designs/ for offline preview and user element-level annotation, then pause for user review. Submit the entry once after creating the linked screens. Use separate HTML files for distinct screens, relative <a href> navigation and shared CSS/JS. Each source HTML must be <= 64 KiB; smaller single pages are allowed.",
+        "Submit a prototype under workspace designs/ for offline preview and user element-level annotation, then pause for user review. After source self-review and any corrections, submit the entry once as your final tool call. Use separate HTML files for distinct screens, relative <a href> navigation and shared CSS/JS. Each source HTML must be <= 64 KiB; smaller single pages are allowed.",
       parameters: Type.Object({
         path: Type.String({
           description:

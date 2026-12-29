@@ -20,6 +20,14 @@ A native PiCode plugin for creating and reviewing interactive, offline HTML prot
 4. Switch to **Interact** to follow links and try controls, or **Annotate** to mark elements and text. Each page keeps its own annotations and unfinished notes across page switches and reopening the panel in the same running session. Settling the review, replacing its revision, switching branches or restarting the host clears these temporary drafts.
 5. The review has one primary button. With no annotations, **Finish** approves the prototype and exits UI Design Mode without starting implementation. Add an annotation on any page and the same button becomes **Send back**: it sends feedback grouped by page and keeps the mode active. Removing the last annotation switches it back to **Finish**. For text-only feedback, open **Annotations → Global comment**, type your note and click **Add**. **Dismiss** ends just the review. If an approved review cannot exit the mode, retry the exit without approving again. Manually leaving the mode makes a pending review read-only.
 
+### Built-in design guidance
+
+`/ui-design` automatically guides the model on both initial designs and revisions. Describe the audience, main task and any required style in your own language. For example: “Design a compact order queue for dispatchers. Keep delayed shipments easy to spot and let me clear filters on mobile.” No separate skill, settings or extra model call is needed.
+
+The model is instructed to respect explicit requirements and existing product conventions, share design tokens and components across screens, make the main interaction work offline and keep unrelated areas stable during annotation-driven edits. It should review the source for layout, accessibility and flow before submitting. This is guidance, not a visual validation gate: use **Interact** and the viewport presets to check the rendered result.
+
+To verify which build ran, start a fresh `/ui-design` conversation and check the system message’s `sections.picode_ui_design` in the session JSONL. Its first content line should identify the installed version, e.g. `[picode-ui-design@0.4.6 design-guidance]`, followed by the guidance including `Source self-review before submission`. The marker confirms prompt injection, not the quality of the result.
+
 ### If a submitted review does not appear
 
 Open the review from the **original conversation’s toolbar**. The panel reads that session’s review directly if the initial state is missing; **Refresh review** is read-only and does not submit a new revision. If the panel reports a lost connection, close the review tab and any other plugin tabs in the same PiCode window, then reopen it from the toolbar. This matters on desktop 5.0.0-beta.4, where another mounted plugin tab can close the new tab’s communication port. Do not exit the mode or ask the model to regenerate the prototype.

@@ -19,6 +19,12 @@ STATIC_ENTRIES = (
     "extensions/ui-design.ts",
     "src/ui-design-state.mjs",
     "src/ui-design-bundle.mjs",
+    "src/prompts/index.mjs",
+    "src/prompts/workflow.mjs",
+    "src/prompts/design-thinking.mjs",
+    "src/prompts/visual-design.mjs",
+    "src/prompts/interaction-design.mjs",
+    "src/prompts/quality-review.mjs",
 )
 UI_DIR = "ui"
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
