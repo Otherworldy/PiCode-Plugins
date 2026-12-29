@@ -4,7 +4,9 @@ export interface BranchEntry {
   id: string;
   type: string;
   timestamp?: string;
-  message?: { role?: unknown; content?: unknown };
+  message?: { role?: unknown; content?: unknown; toolName?: unknown };
+  toolCallId?: string;
+  toolName?: string;
   targetId?: string;
   replacement?: { content?: unknown } | null;
   firstKeptEntryId?: string;
@@ -17,13 +19,16 @@ export interface RecallSource {
   buildContextEntries(): readonly BranchEntry[];
 }
 
-export type RecallRole = "all" | "user" | "assistant";
+export type RecallRole = "all" | "user" | "assistant" | "tool";
 export type RecallOrder = "oldest" | "latest";
+export type RecallKind = "message" | "toolCall" | "toolResult";
 
 export interface RecallParams {
   action?: string;
   query?: string;
+  includeTools?: boolean;
   role?: RecallRole;
+  kind?: RecallKind;
   order?: RecallOrder;
   limit?: number;
   cursor?: number;
@@ -36,7 +41,9 @@ export interface RecallParams {
 
 export interface RecallItem {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool";
+  kind: RecallKind;
+  toolName?: string;
   timestamp: string;
   text: string;
 }
@@ -66,9 +73,30 @@ function bounded(value: number | undefined, fallback: number, min: number, max: 
   return Math.min(max, Math.max(min, Math.floor(value)));
 }
 
-function roleOf(entry: BranchEntry): "user" | "assistant" | null {
+function roleOf(entry: BranchEntry): "user" | "assistant" | "tool" | null {
   const role = entry.message?.role;
-  return role === "user" || role === "assistant" ? role : null;
+  if (role === "user" || role === "assistant") return role;
+  if (role === "toolResult") return "tool";
+  return null;
+}
+
+function kindOf(entry: BranchEntry, content = entry.message?.content): RecallKind {
+  if (entry.message?.role === "toolResult") return "toolResult";
+  return Array.isArray(content) && content.some(block => {
+    return block && typeof block === "object" && (block as { type?: unknown }).type === "toolCall";
+  }) ? "toolCall" : "message";
+}
+
+function toolNameOf(entry: BranchEntry): string | undefined {
+  if (typeof entry.message?.toolName === "string") return entry.message.toolName;
+  const content = entry.message?.content;
+  if (!Array.isArray(content)) return undefined;
+  const block = content.find(value => {
+    return value && typeof value === "object" && (value as { type?: unknown }).type === "toolCall";
+  });
+  if (!block || typeof block !== "object") return undefined;
+  const name = (block as { name?: unknown }).name;
+  return typeof name === "string" ? name : undefined;
 }
 
 /**
@@ -76,7 +104,10 @@ function roleOf(entry: BranchEntry): "user" | "assistant" | null {
  * context_edit 以当前分支上最后一次为准：null 表示对模型隐藏，非 null 用修订后的正文。
  * 压缩段落按 firstKeptEntryId 的实际保留边界归属，消息由第一次排除它的压缩计数。
  */
-export function collectRecall(source: RecallSource): {
+export function collectRecall(
+  source: RecallSource,
+  includeTools = true,
+): {
   items: RecallItem[];
   segments: RecallSegment[];
   branchMessages: number;
@@ -106,12 +137,27 @@ export function collectRecall(source: RecallSource): {
     const role = roleOf(entry);
     if (!role) return;
     if (active.has(entry.id)) return;
-    // 工具结果（包括 session_recall 自身的历史结果）不是正文，靠角色过滤自然排除。
     const edit = edits.get(entry.id);
     if (edit === null) return;
-    const text = textOf(edit ? edit.content : entry.message?.content);
+    const content = edit ? edit.content : entry.message?.content;
+    // 工具结果整条排除；混合消息由 textOf 过滤调用块，剩余正文仍按原 id 回溯。
+    if (!includeTools && role === "tool") return;
+    const kind = includeTools ? kindOf(entry, content) : "message";
+    // session_recall 的历史结果会递归放大上下文，始终不作为回溯候选。
+    if (kind === "toolResult" && toolNameOf(entry) === "session_recall") return;
+    const text = textOf(content, { includeTools });
     if (!text) return;
-    found.push({ item: { id: entry.id, role, timestamp: entry.timestamp ?? "", text }, at });
+    found.push({
+      item: {
+        id: entry.id,
+        role,
+        kind,
+        toolName: kind === "message" ? undefined : toolNameOf(entry),
+        timestamp: entry.timestamp ?? "",
+        text,
+      },
+      at,
+    });
   });
   for (const { at } of found) {
     const segment = segments.find(candidate => candidate.keptAt > at);
@@ -127,9 +173,13 @@ export function collectRecall(source: RecallSource): {
 function select(
   items: readonly RecallItem[],
   role: RecallRole,
+  kind: RecallKind | undefined,
   order: RecallOrder,
 ): RecallItem[] {
-  const filtered = role === "all" ? [...items] : items.filter(item => item.role === role);
+  const filtered = items.filter(item =>
+    (role === "all" || item.role === role || (role === "tool" && item.kind !== "message")) &&
+    (!kind || item.kind === kind),
+  );
   return order === "latest" ? filtered.reverse() : filtered;
 }
 
@@ -138,8 +188,11 @@ function matches(item: RecallItem, needles: readonly string[]): boolean {
   return needles.every(needle => lower.includes(needle));
 }
 
-function roleLabel(role: "user" | "assistant"): string {
-  return role === "user" ? "用户" : "助手";
+function itemLabel(item: RecallItem): string {
+  const role = item.role === "user" ? "用户" : item.role === "assistant" ? "助手" : "工具";
+  if (item.kind === "message") return role;
+  if (item.kind === "toolCall") return `${role}调用`;
+  return item.toolName ? `工具结果(${item.toolName})` : "工具结果";
 }
 
 /**
@@ -178,6 +231,9 @@ function overview(
 ): string {
   const { items, segments, branchMessages } = collected;
   const users = items.filter(item => item.role === "user").length;
+  const assistants = items.filter(item => item.role === "assistant").length;
+  const toolCalls = items.filter(item => item.kind === "toolCall").length;
+  const toolResults = items.filter(item => item.kind === "toolResult").length;
   if (items.length === 0) {
     return segments.length === 0
       ? "当前会话尚未发生上下文压缩，没有可回溯的历史正文。"
@@ -185,7 +241,7 @@ function overview(
   }
   const header = [
     "会话回溯概览",
-    `当前分支消息 ${branchMessages} 条；压缩 ${segments.length} 次；可回溯 ${items.length} 条（用户 ${users} / 助手 ${items.length - users}）`,
+    `当前分支消息 ${branchMessages} 条；压缩 ${segments.length} 次；可回溯 ${items.length} 条（用户 ${users} / 助手 ${assistants} / 工具调用 ${toolCalls} / 工具结果 ${toolResults}）`,
   ];
   const sections: string[] = [];
   segments.forEach((segment, index) => {
@@ -219,13 +275,14 @@ function browse(
   const limit = bounded(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
   const cursor = bounded(params.cursor, 0, 0, Number.MAX_SAFE_INTEGER);
   const role = params.role ?? "all";
+  const kind = params.kind;
   const order = params.order ?? "oldest";
-  const filtered = select(collected.items, role, order);
+  const filtered = select(collected.items, role, kind, order);
   const pool = needles.length ? filtered.filter(item => matches(item, needles)) : filtered;
   const query = clip(needles.join(" "), QUERY_DISPLAY).text;
   const title = needles.length
     ? `搜索「${query}」命中 ${pool.length} 条`
-    : `可回溯消息 ${pool.length} 条`;
+    : `可回溯消息 ${pool.length} 条${params.includeTools === false ? "" : "（含工具调用与结果）"}`;
   if (pool.length === 0) {
     return [
       title,
@@ -242,7 +299,7 @@ function browse(
     const body = needles.length
       ? snippet(item.text, needles, DEFAULT_PREVIEW)
       : clip(squash(item.text), DEFAULT_PREVIEW).text;
-    return `[${item.id}] ${roleLabel(item.role)} ${formatTime(item.timestamp)}\n${body}`;
+    return `[${item.id}] ${itemLabel(item)} ${formatTime(item.timestamp)}\n${body}`;
   });
   const headerFor = (delivered: number) => [
     title,
@@ -291,7 +348,7 @@ function read(
     ...collected.items.slice(index + 1, index + 1 + after).map(entry => ({ entry, where: "后文" })),
   ];
   const neighbourSections = neighbours.map(({ entry, where }) => {
-    return `[${entry.id}] ${where} ${roleLabel(entry.role)} ${formatTime(entry.timestamp)}\n${clip(squash(entry.text), NEIGHBOR_PREVIEW).text}`;
+    return `[${entry.id}] ${where} ${itemLabel(entry)} ${formatTime(entry.timestamp)}\n${clip(squash(entry.text), NEIGHBOR_PREVIEW).text}`;
   });
   const sectionsFor = (pageTextValue: string) => {
     const sections = [pageTextValue || "（空）"];
@@ -302,7 +359,7 @@ function read(
     return sections;
   };
   const headerFor = (page: ReturnType<typeof pageText>) => [
-    `[${item.id}] ${roleLabel(item.role)} ${formatTime(item.timestamp)}`,
+    `[${item.id}] ${itemLabel(item)} ${formatTime(item.timestamp)}`,
     `正文第 ${page.offset + 1}–${page.offset + page.text.length} 字符（共 ${item.text.length} 字符）`,
   ];
   const footerFor = (page: ReturnType<typeof pageText>) => [
@@ -323,7 +380,7 @@ function read(
 }
 
 export function runRecall(source: RecallSource, params: RecallParams): string {
-  const collected = collectRecall(source);
+  const collected = collectRecall(source, params.includeTools !== false);
   const budget = bounded(params.maxChars, DEFAULT_BUDGET, MIN_BUDGET, MAX_BUDGET);
   const action = (params.action ?? "overview").trim();
   switch (action) {

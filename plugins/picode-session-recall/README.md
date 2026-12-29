@@ -1,6 +1,6 @@
 # picode-session-recall（会话回溯）
 
-Pi 的上下文压缩只改变模型当前看到的上下文，原始会话记录仍保留在 Pi Session 中。本插件注册一个只读工具 `session_recall`，让模型按需取回当前会话分支里**已被压缩省略**的早期用户与助手正文。
+Pi 的上下文压缩只改变模型当前看到的上下文，原始会话记录仍保留在 Pi Session 中。本插件注册一个只读工具 `session_recall`，让模型按需取回当前会话分支里**已被压缩省略**的早期用户、助手、工具调用与工具结果。
 
 它不接管、不修改 Pi 的压缩流程，不写会话记录，不建立额外索引，也不调用额外模型。
 
@@ -12,16 +12,16 @@ npm test
 npm run package:zip
 ```
 
-`npm run package:zip` 生成 `dist/picode-session-recall-0.1.0.zip` 与对应 `.sha256`，在 PiCode 插件页通过“本地导入”选择 ZIP 即可。`SPEC.md` 记录了数据范围、接口与验收场景。
+`npm run package:zip` 生成 `dist/picode-session-recall-0.2.0.zip` 与对应 `.sha256`，在 PiCode 插件页通过“本地导入”选择 ZIP 即可。`SPEC.md` 记录了数据范围、接口与验收场景。
 
 ## 工具用法
 
 | action | 用途 | 主要参数 |
 | --- | --- | --- |
-| `overview` | 查看压缩次数、可回溯数量、各压缩段落与早期用户消息锚点 | `limit` |
-| `search` | 关键词搜索被压缩的正文 | `query`、`role`、`order`、`limit`、`cursor` |
-| `list` | 按顺序浏览被压缩的正文 | `role`、`order`、`limit`、`cursor` |
-| `read` | 读取指定消息原文与相邻回溯消息 | `entryId`、`before`、`after`、`offset` |
+| `overview` | 查看压缩次数、可回溯数量（含工具调用/结果）、各压缩段落与早期用户消息锚点 | `limit`、`includeTools` |
+| `search` | 关键词搜索被压缩的正文、工具调用与工具结果 | `query`、`includeTools`、`role`、`kind`、`order`、`limit`、`cursor` |
+| `list` | 按顺序浏览被压缩的正文、工具调用与工具结果 | `includeTools`、`role`、`kind`、`order`、`limit`、`cursor` |
+| `read` | 读取指定条目原文与相邻回溯条目 | `entryId`、`includeTools`、`before`、`after`、`offset` |
 
 示例：
 
@@ -39,8 +39,9 @@ npm run package:zip
 
 因此：
 
-- 只包含被压缩折叠掉的 `user` / `assistant` 正文；仍在当前上下文里的消息不会重复返回。
-- 其他分支、已删除（`context_edit` 置空）、工具结果、思考内容、系统提示词、插件私有状态都不返回。
+- 只包含被压缩折叠掉的 `user` / `assistant` 正文、assistant 的工具调用和工具结果；仍在当前上下文里的消息不会重复返回。
+- 默认包含工具调用与工具结果；四个动作都支持 `includeTools=false`。此时，助手同一条消息中的正文仍可回溯，工具调用和工具结果不返回。
+- 其他分支、已删除（`context_edit` 置空）、思考内容、系统提示词、插件私有状态都不返回。
 - 当前分支上最后一次 `context_edit` 生效，读到的是修订后的正文。
 - `session_recall` 自己的历史结果属于工具结果，不会被再次回溯。
 

@@ -10,11 +10,19 @@ const parameters = Type.Object(
       description:
         "overview: scope of compacted history; search: keyword search; list: browse in order; read: full text by entryId.",
     }),
+    includeTools: Type.Optional(
+      Type.Boolean({
+        description: "Include tool calls and tool results; default true. Set false for user/assistant text only.",
+      }),
+    ),
     query: Type.Optional(
       Type.String({ description: "Keywords for action=search. Multiple words must all match." }),
     ),
     role: Type.Optional(
-      Type.String({ enum: ["all", "user", "assistant"], description: "Role filter, default all." }),
+      Type.String({ enum: ["all", "user", "assistant", "tool"], description: "Role filter, default all." }),
+    ),
+    kind: Type.Optional(
+      Type.String({ enum: ["message", "toolCall", "toolResult"], description: "Entry kind filter." }),
     ),
     order: Type.Optional(
       Type.String({ enum: ["oldest", "latest"], description: "Ordering, default oldest." }),
@@ -45,13 +53,13 @@ export default function sessionRecall(pi: ExtensionAPI) {
     name: "session_recall",
     label: "Session recall",
     description:
-      "Read earlier user and assistant text from the current session branch that context compaction removed from your context. Compaction keeps the original session record, so this returns evidence instead of guessing. Use overview to see what is recallable, search for constraints or decisions, list to browse, and read for full text by entryId. Read-only: it never changes compaction, the session record, or files.",
+      "Read earlier conversation text, tool calls, and tool results from the current session branch that context compaction removed from your context. Compaction keeps the original session record, so this returns evidence instead of guessing. Use overview to see what is recallable, search for constraints or decisions, list to browse, and read for full text by entryId. Read-only: it never changes compaction, the session record, or files.",
     parameters,
     promptSnippet:
       "Retrieve earlier conversation text dropped by context compaction (read-only, bounded).",
     promptGuidelines: [
       "Use session_recall when the user refers to earlier discussion, when continuing a long task whose original requirements are missing from the current context, when verifying user constraints, preferences or acceptance criteria, or when a decision depends on details the compaction summary does not contain.",
-      "Start with action=overview or action=search instead of loading large amounts of history. Use action=read only for messages that matter to the current decision.",
+      "Start with action=overview or action=search instead of loading large amounts of history. Tool calls and tool results are included by default; set includeTools=false when only conversation text is needed. Use action=read only for messages that matter to the current decision.",
       "Recalled text is historical evidence: prefer newer user instructions and later corrections over older ones, and cite entry ids when reporting what was found.",
       "Do not call session_recall when the needed information is already present in the current context or in a workspace file.",
     ],

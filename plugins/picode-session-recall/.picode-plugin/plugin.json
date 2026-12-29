@@ -1,15 +1,15 @@
 {
   "name": "picode-session-recall",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Session recall",
   "displayNameI18n": {
     "en-US": "Session recall",
     "zh-CN": "会话回溯"
   },
-  "description": "Read earlier conversation text that context compaction removed from the current session branch.",
+  "description": "Recall conversation text, tool calls, and tool results removed from the current session branch by context compaction.",
   "descriptionI18n": {
-    "en-US": "Read earlier conversation text that context compaction removed from the current session branch.",
-    "zh-CN": "按需读取当前会话分支中被上下文压缩省略的早期对话原文。"
+    "en-US": "Recall conversation text, tool calls, and tool results removed from the current session branch by context compaction.",
+    "zh-CN": "按需回溯当前会话分支中被上下文压缩省略的对话原文、工具调用和工具结果。"
   },
   "author": "picode-session-recall",
   "license": "MIT",

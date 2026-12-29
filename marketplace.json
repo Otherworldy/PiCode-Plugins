@@ -245,16 +245,16 @@
     },
     {
       "name": "picode-session-recall",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "displayName": "Session recall",
       "displayName_i18n": {
         "en-US": "Session recall",
         "zh-CN": "会话回溯"
       },
-      "description": "Read earlier conversation text that context compaction removed from the current session branch.",
+      "description": "Recall conversation text, tool calls, and tool results removed from the current session branch by context compaction.",
       "description_i18n": {
-        "en-US": "Read earlier conversation text that context compaction removed from the current session branch.",
-        "zh-CN": "按需读取当前会话分支中被上下文压缩省略的早期对话原文。"
+        "en-US": "Recall conversation text, tool calls, and tool results removed from the current session branch by context compaction.",
+        "zh-CN": "按需回溯当前会话分支中被上下文压缩省略的对话原文、工具调用和工具结果。"
       },
       "category": "productivity",
       "tags": [
@@ -273,8 +273,8 @@
       "source": {
         "source": "url",
         "type": "zip",
-        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-session-recall-v0.1.0/picode-session-recall-0.1.0.zip",
-        "sha256": "7f3c4b9de7791fded0843b2a81a7f34e10065efaffd2c717c6267c5c285c365b"
+        "url": "https://github.com/Otherworldy/PiCode-Plugins/releases/download/picode-session-recall-v0.2.0/picode-session-recall-0.2.0.zip",
+        "sha256": "cc3075cd2ff33a6f35af132991013df9bf0cf1f88550b5a585f9a5a8969bfbd5"
       }
     }
   ]

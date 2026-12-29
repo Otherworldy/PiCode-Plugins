@@ -4,24 +4,47 @@ export interface TextPage {
   nextOffset: number | null;
 }
 
-const IMAGE_MARKER = "[图片内容未回溯]";
+export interface TextOptions {
+  /** Include assistant tool-call blocks in the extracted text. */
+  includeTools?: boolean;
+}
 
+const IMAGE_MARKER = "[图片内容未回溯]";
 const hasVisible = (value: string) => value.trim().length > 0;
 
+function formatToolArguments(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    const serialized = JSON.stringify(value ?? {}, null, 2);
+    return typeof serialized === "string" ? serialized : "{}";
+  } catch {
+    return "[参数无法序列化]";
+  }
+}
+
+function formatToolCall(block: Record<string, unknown>): string {
+  const name = typeof block.name === "string" && block.name ? block.name : "未知工具";
+  return `[工具调用: ${name}]\n${formatToolArguments(block.arguments)}`;
+}
+
 /**
- * 提取模型正文。图片只保留占位，不读取原始附件；思考与工具调用块不进入回溯文本。
- * 空白只用于判断是否为空，返回的正文保留缩进、换行与首尾空白。
+ * 提取模型正文。默认保留文本和工具调用，思考块不进入回溯文本。
+ * 图片只保留占位，不读取原始附件。空白只用于判断是否为空，返回的正文保留
+ * 文本块中的缩进、换行与首尾空白。
  */
-export function textOf(content: unknown): string {
+export function textOf(content: unknown, options: TextOptions = {}): string {
   if (typeof content === "string") return hasVisible(content) ? content : "";
   if (!Array.isArray(content)) return "";
   const parts: string[] = [];
   let images = 0;
   for (const block of content) {
     if (!block || typeof block !== "object") continue;
-    const { type, text } = block as { type?: unknown; text?: unknown };
+    const record = block as Record<string, unknown>;
+    const type = record.type;
+    const text = record.text;
     if (type === "text" && typeof text === "string" && hasVisible(text)) parts.push(text);
     else if (type === "image") images += 1;
+    else if (type === "toolCall" && options.includeTools !== false) parts.push(formatToolCall(record));
   }
   const body = parts.join("\n\n");
   if (images === 0) return body;

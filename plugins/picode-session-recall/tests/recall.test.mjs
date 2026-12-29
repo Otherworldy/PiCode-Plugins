@@ -23,7 +23,7 @@ test("A1: recovers a user constraint that only exists before compaction", async 
   assert.ok(idsIn(text).includes(early));
 
   const overview = await run(session, { action: "overview" });
-  assert.match(overview.text, /可回溯 1 条（用户 1 \/ 助手 0）/);
+  assert.match(overview.text, /可回溯 1 条（用户 1 \/ 助手 0 \/ 工具调用 0 \/ 工具结果 0）/);
   assert.match(overview.text, /第 1 次压缩：1 条可回溯/);
 });
 
@@ -89,17 +89,66 @@ test("A5: hides a message whose latest context edit is null", async () => {
   assert.match(text, /没有被压缩省略的正文|没有可回溯/);
 });
 
-test("A6: does not recall tool results, including earlier session_recall output", async () => {
+test("A6: recalls tool calls and tool results by default, with an opt-out", async () => {
   const session = newSession();
-  user(session, "请查看历史。");
-  toolResult(session, "session_recall", "HISTORICAL RECALL PAYLOAD");
-  const keep = user(session, "继续。");
+  user(session, "请检查实现。\n");
+  const assistantEntry = session.appendMessage({
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "不应回溯的私密思考。" },
+      { type: "text", text: "我会检查相关文件。" },
+      { type: "toolCall", id: "call-bash", name: "bash", arguments: { command: "grep -R SECRET src" } },
+    ],
+    api: "messages",
+    provider: "anthropic",
+    model: "test-model",
+    usage: {},
+    stopReason: "toolUse",
+    timestamp: Date.now(),
+  });
+  toolResult(session, "bash", "src/config.ts:1: SECRET = true");
+  const recallResult = toolResult(session, "session_recall", "HISTORICAL RECALL PAYLOAD");
+  const keep = user(session, "继续。\n");
   compact(session, "摘要", keep);
 
+  const overview = await run(session, { action: "overview" });
+  assert.match(overview.text, /可回溯 3 条（用户 1 \/ 助手 1 \/ 工具调用 1 \/ 工具结果 1）/);
   const { text } = await run(session, { action: "list", limit: 20 });
+  assert.match(text, /工具结果\(bash\)/);
+  assert.match(text, /SECRET = true/);
+  assert.match(text, /我会检查相关文件/);
+  assert.doesNotMatch(text, /私密思考/);
   assert.doesNotMatch(text, /HISTORICAL RECALL PAYLOAD/);
-  const search = await run(session, { action: "search", query: "HISTORICAL RECALL PAYLOAD" });
-  assert.match(search.text, /命中 0 条/);
+  assert.ok(idsIn(text).includes(assistantEntry));
+  assert.ok(!idsIn(text).includes(recallResult));
+  const selfSearch = await run(session, { action: "search", query: "HISTORICAL RECALL PAYLOAD" });
+  assert.match(selfSearch.text, /命中 0 条/);
+
+  const toolOnly = await run(session, { action: "list", role: "tool", limit: 20 });
+  assert.match(toolOnly.text, /可回溯消息 2 条/);
+  assert.match(toolOnly.text, /工具调用: bash/);
+  assert.match(toolOnly.text, /工具结果\(bash\)/);
+  const calls = await run(session, { action: "list", kind: "toolCall" });
+  assert.match(calls.text, /可回溯消息 1 条/);
+  assert.match(calls.text, /grep -R SECRET src/);
+
+  const textOnly = await run(session, { action: "list", includeTools: false, limit: 20 });
+  assert.match(textOnly.text, /可回溯消息 2 条/);
+  assert.match(textOnly.text, /请检查实现/);
+  assert.match(textOnly.text, /我会检查相关文件/);
+  assert.doesNotMatch(textOnly.text, /工具调用|助手调用|SECRET|私密思考/);
+
+  const counts = await run(session, { action: "overview", includeTools: false });
+  assert.match(counts.text, /可回溯 2 条（用户 1 \/ 助手 1 \/ 工具调用 0 \/ 工具结果 0）/);
+  const search = await run(session, {
+    action: "search", includeTools: false, role: "assistant", kind: "message", query: "相关文件",
+  });
+  assert.deepEqual(idsIn(search.text), [assistantEntry]);
+  const hidden = await run(session, { action: "search", includeTools: false, query: "SECRET" });
+  assert.match(hidden.text, /命中 0 条/);
+  const read = await run(session, { action: "read", includeTools: false, entryId: assistantEntry });
+  assert.match(read.text, /我会检查相关文件。/);
+  assert.doesNotMatch(read.text, /工具调用|助手调用|SECRET|私密思考/);
 });
 
 test("A7: bounded output paginates and continues long text", async () => {
@@ -196,7 +245,8 @@ test("tool definition exposes bounded schema, guidance and read-only description
   const { loadTool } = await import("./harness.mjs");
   const tool = await loadTool();
   assert.equal(tool.name, "session_recall");
-  assert.match(tool.description, /Read earlier user and assistant text/);
+  assert.match(tool.description, /Read earlier conversation text/);
+  assert.match(tool.description, /tool calls, and tool results/);
   assert.match(tool.description, /never changes compaction/);
   assert.ok(tool.promptGuidelines.length >= 3);
   assert.match(tool.promptGuidelines[0], /compaction/);

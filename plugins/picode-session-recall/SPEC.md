@@ -24,8 +24,14 @@ Pi 的上下文压缩（compaction）只改变“模型当前看到的上下文�
 推断规则（每次调用实时计算，不缓存）：
 
 1. `hidden = getBranch() 中不在 buildContextEntries() 里的条目 id 集合`。
-2. 只保留 `type === "message"` 且角色为 `user` / `assistant` 的正文消息；`system`、`toolResult`、`custom`、`custom_message`、`compaction` 摘要本身、`context_edit`、模型切换等条目在首版不作为可直接回溯的正文。正文按原样保留缩进、换行与首尾空白。
-3. 正文经由当前分支上最新的 `context_edit` 覆盖：`replacement === null` 视为已隐藏，非空则使用修订后的正文。
+2. 只保留 `type === "message"` 中可回溯的 `user` / `assistant` 消息，以及工具调用和工具结果：
+   - 普通 `user` / `assistant` 消息作为 `kind=message`；
+   - assistant 内容中的 `toolCall` 块作为 `kind=toolCall`，保留工具名与 JSON 参数；
+   - `role === "toolResult"` 作为 `kind=toolResult`，保留工具输出文本；
+   - `system`、`custom`、`custom_message`、`compaction` 摘要本身、`context_edit`、模型切换等条目不作为候选。
+   - `thinking` 块仍不回溯；图片只保留占位符；正文和工具输出按原样保留缩进、换行与首尾空白。
+   `session_recall` 自己产生的工具结果始终排除，避免压缩后重复嵌套放大。默认纳入工具调用和结果，`includeTools=false` 时只保留普通用户/助手正文。
+3. 当前分支上最后一次 `context_edit` 以消息 id 覆盖正文：`replacement === null` 视为已隐藏，非 null 时按原消息种类重建可回溯正文；对工具调用，replacement 作为普通文本，不执行或解析为工具调用。
 4. 空正文的消息不进入候选。压缩段落按分支上 `firstKeptEntryId` 的实际保留边界归属：一条消息由第一次将其排除的压缩计数，而不是“位于该压缩之前就算”。
 5. 概览只报告计数与时间锚点，不回显压缩摘要正文，避免重新暴露已被隐藏或编辑掉的内容。
 6. 本插件自己产生的工具结果（`session_recall`）不进入候选，避免压缩后重复嵌套放大。
@@ -55,14 +61,15 @@ Pi 压缩流程 ── 完全独立，插件不订阅、不阻断、不修改
 
 | action | 参数 | 返回 |
 | --- | --- | --- |
-| `overview` | `limit?` | 压缩次数、可回溯消息数、按压缩段落统计、早期用户消息锚点（不回显摘要正文） |
-| `search` | `query`、`role?`、`order?`、`limit?`、`cursor?` | 命中片段及条目 id |
-| `list` | `role?`、`order?`、`limit?`、`cursor?` | 按顺序的消息摘要列表 |
+| `overview` | `limit?`、`includeTools?` | 压缩次数、可回溯条目数（含工具调用/结果）、按压缩段落统计、早期用户消息锚点（不回显摘要正文） |
+| `search` | `query`、`role?`、`kind?`、`order?`、`limit?`、`cursor?` | 命中片段及条目 id |
+| `list` | `role?`、`kind?`、`order?`、`limit?`、`cursor?` | 按顺序的消息、工具调用与结果摘要列表 |
 | `read` | `entryId`、`before?`、`after?`、`offset?` | 指定消息原文与相邻上下文 |
 
 统一约定：
 
-- 默认 `role=all`，可在 `user` / `assistant` 间过滤。
+- `includeTools` 默认为 `true`，适用于 `overview`、`search`、`list`、`read`。设为 `false` 时排除工具结果和工具调用块；混合消息保留原 `entryId`，按 `kind=message` 回溯剩余正文。纯工具调用不计入条目。
+- 默认 `role=all`，可在 `user` / `assistant` / `tool` 间过滤；`kind` 可在 `message` / `toolCall` / `toolResult` 间过滤。
 - 默认按时间正序；`order=latest` 取最近的记录。
 - 返回内容有硬上限，四个动作与错误回执都遵守；续读参数（`cursor` / `offset`）始终保留，只在真正返回的条目上计数，分页不丢条目。回显的参数和异常文本会被截断，避免超长输入撑破预算。
 - 每条消息都带稳定 `entryId`、序号、角色、时间与文本，供模型判断新旧并继续追问。
@@ -85,7 +92,7 @@ guideline 同时要求：优先取片段而非全量、把回溯内容当作历�
 | A6 | 工具重复调用 | 上一次 `session_recall` 结果不进入候选 |
 | A7 | 超长历史 | 输出受上限约束，分页可继续读取且不重复 |
 | A8 | 无压缩 | 明确说明当前没有可回溯内容，而不是返回空成功 |
-| A9 | 工具结果与系统条目 | 不作为正文回溯 |
+| A9 | 工具调用、工具结果与系统条目 | 工具调用/结果默认可回溯，系统条目不作为候选 |
 | A10 | 1,000 字符预算下列表/搜索 | 续读 `cursor` 必须出现，显示条数与实际返回一致，逐页读完不丢不重 |
 | A11 | 1,000 字符预算下原文读取 | 续读 `offset` 必须出现，逐页拼接与原文完全一致，包含表情等代理对字符 |
 | A12 | 多次压缩 | 按实际保留边界计数；保留到下一次压缩的消息归属下一次 |
@@ -112,4 +119,4 @@ ZIP 只包含运行时需要的清单、入口与 `src`，不打包测试与脚�
 - 语义/向量检索、跨会话检索、跨项目记忆。
 - 自动注入或自动摘要历史。
 - 可视化历史浏览 UI。
-- 工具调用参数与工具执行结果的完整回溯（首版只提供正文，避免日志淹没上下文）。
+- 工具调用参数和工具执行结果的语义/结构化分析、脱敏与跨工具关联；首版只按有限字符预算以文本形式回溯，避免日志淹没上下文。

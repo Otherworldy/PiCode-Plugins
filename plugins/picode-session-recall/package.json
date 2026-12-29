@@ -1,7 +1,7 @@
 {
   "name": "picode-session-recall",
-  "version": "0.1.0",
-  "description": "Read pre-compaction conversation text from the current PiCode session on demand.",
+  "version": "0.2.0",
+  "description": "Recall conversation text, tool calls, and tool results removed from the current session branch by context compaction.",
   "license": "MIT",
   "private": true,
   "type": "module",
